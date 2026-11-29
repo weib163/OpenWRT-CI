@@ -175,6 +175,23 @@ cat > "$FILES_DIR/lib/upgrade/keep.d/fleet" <<'EOF'
 /etc/fleet/state.json
 /etc/fleet/proxy.json
 /etc/fleet/portal-clients.json
+/etc/fleet/upgrade.json
+/etc/fleet/health-log.json
+EOF
+
+# 第一次开机（刷机或升级后）：记下是不是保留设置升级上来的。fleet-agent 据此在开机 4 分钟后自检，结果报给服务器。
+# 1.4.3 起的固件升级时会保留 upgrade.json（里面是旧编译号）；1.4.2 及以前没有这个文件，但保留了 state.json；
+# 全新刷机、恢复出厂这两个文件都没有，不用自检。
+cat > "$FILES_DIR/etc/uci-defaults/91-fleet-upgrade" <<'EOF'
+#!/bin/sh
+[ -f /etc/fleet/upgrade.json ] && exit 0
+if [ -f /etc/fleet/state.json ]; then
+	echo '{"build":"old"}' > /etc/fleet/upgrade.json
+else
+	B=$(cat /etc/fleet/build_id 2>/dev/null)
+	printf '{"build":"%s","fresh":true}\n' "$B" > /etc/fleet/upgrade.json
+fi
+exit 0
 EOF
 
 cat > "$FILES_DIR/etc/init.d/fleet-agent" <<'EOF'

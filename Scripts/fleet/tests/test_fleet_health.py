@@ -1,0 +1,429 @@
+"""1.4.3：健康数据、家里没人用才升级、升级后自检、远程操作（重启、重启代理、诊断）。
+
+运行：python3 -m unittest discover -s Scripts/fleet/tests -v
+需要：pip install lupa
+"""
+
+import copy
+import json
+import os
+import re
+import sys
+import unittest
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from harness import TS_STATUS, AgentHarness, load_fixtures  # noqa: E402
+
+FX = load_fixtures()
+OLD = "26.11.20-10.00.00"
+NEW = "26.11.24-01.23.45"
+BOARD = "jdcloud,re-cs-02"
+PUB = "untrusted comment: fleet firmware signing key public key\nRWQf6LRCGA9i5yJJmB0uO6gNhGeM6A1CLMNHnPeUX4s4lh7Qz7QzQ9wz\n"
+ROUTE = ("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+         "pppoe-wan\t00000000\t0100A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"
+         "br-lan\t000AA8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n")
+NETDEV = """Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:    5000      10    0    0    0     0          0         0     5000      10    0    0    0     0       0          0
+br-lan: {lan} 100 0 0 0 0 0 0 0 100 0 0 0 0 0 0
+phy0-ap0: {wifi} 100 0 0 0 0 0 0 0 100 0 0 0 0 0 0
+phy1-ap0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+pppoe-wan: {wan} 100 0 0 0 0 0 0 0 100 0 0 0 0 0 0
+tailscale0: {ts} 100 0 0 0 0 0 0 0 100 0 0 0 0 0 0
+"""
+WIRELESS_UP = {"radio0": {"up": True, "disabled": False, "interfaces": [{"ifname": "phy0-ap0"}]},
+               "radio1": {"up": True, "disabled": False, "interfaces": [{"ifname": "phy1-ap0"}]}}
+
+
+def resp(name):
+    return copy.deepcopy(FX[name])
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.h = AgentHarness()
+        f = self.h.files
+        f["/etc/fleet/build_id"] = OLD + "\n"
+        f["/etc/fleet-firmware"] = "1.4.3-26.11.20\n"
+        f["/tmp/sysinfo/board_name"] = BOARD + "\n"
+        f["/proc/net/route"] = ROUTE
+        f["/proc/uptime"] = "86400.12 170000.00\n"
+        f["/proc/meminfo"] = "MemTotal:  1004000 kB\nMemFree:  300000 kB\nMemAvailable:  215040 kB\n"
+        f["/proc/sys/kernel/random/boot_id"] = "boot-1\n"
+        self.status = copy.deepcopy(TS_STATUS)
+        self.status["Self"]["HostName"] = "re-cs-02-1c2ab34d5e6f"
+        self.status["Self"]["Online"] = True
+        self.h.exec_map["tailscale status --json"] = json.dumps(self.status)
+        self.h.exec_map["tailscale version"] = "1.90.6\n"
+        self.h.exec_map["echo $PPID"] = "1234\n"
+        self.h.exec_map["ubus call network.wireless status"] = json.dumps(WIRELESS_UP)
+        self.h.exec_map["pidof dnsmasq"] = "ok\n"
+        self.h.exec_map["pidof uhttpd"] = "ok\n"
+        self.h.exec_map["nslookup www.baidu.com"] = "Server: 127.0.0.1\nName: www.baidu.com\nAddress: 1.2.3.4\n"
+        self.answer = {"sync": False}
+        self.pings = []
+        self.h.exec_map["/v1/ping?ver="] = self._ping
+        self.serve(resp("active"))
+
+    def _ping(self, cmd):
+        self.pings.append(cmd.split("'")[1])
+        return json.dumps(self.answer) + "__FLEET_RC=0\n"
+
+    def serve(self, body):
+        self.body = body
+
+        def fetch(cmd):
+            self.last_url = cmd.split("'")[1]
+            return json.dumps(self.body) + "__FLEET_RC=0\n"
+        self.h.exec_map["uclient-fetch -q -T 20 -O - 'http://100.64.0.9:8080/v1/config"] = fetch
+
+    def query(self):
+        return {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(self.last_url).query,
+                                                        keep_blank_values=True).items()}
+
+    def netdev(self, lan=0, wifi=0, wan=0, ts=0):
+        self.h.files["/proc/net/dev"] = NETDEV.format(lan=lan, wifi=wifi, wan=wan, ts=ts)
+
+    def json_file(self, path):
+        return json.loads(self.h.files[path]) if path in self.h.files else None
+
+    def health(self):
+        self.assertEqual(self.h.main("--health"), 0)
+
+
+class TrafficTests(Base):
+    def test_counters_and_rate(self):
+        M = self.h.M
+        self.netdev(lan=1000, wifi=2000, wan=3000, ts=500)
+        c = self.h.to_py(M.traffic_counters())
+        self.assertEqual((c["lan"], c["wifi"], c["wan"], c["ts"]), (1000, 2000, 3000, 500))
+        samples = [{"t": 1000, "lan": 0, "wifi": 0, "wan": 0, "ts": 0},
+                   {"t": 1300, "lan": 7_500_000, "wifi": 1000, "wan": 40_000_000, "ts": 38_000_000}]
+        # 宽带口 4000 万字节里 3800 万是路由器自己经管理通道下载的：家里只有 200 万；br-lan 750 万最大
+        self.assertEqual(M.traffic_kbps(self.h.to_lua(samples), 1300, 600), 200)
+        samples[1]["lan"] = 0  # br-lan 被硬件加速“藏”起来了：退回宽带口减管理通道
+        self.assertEqual(M.traffic_kbps(self.h.to_lua(samples), 1300, 600), 53)
+        samples[1]["wan"] = 10  # 计数器归零（重新拨号）：这一项不算
+        self.assertEqual(M.traffic_kbps(self.h.to_lua(samples), 1300, 600), 0)
+        self.assertIsNone(M.traffic_kbps(self.h.to_lua(samples), 1600, 600))  # 采样停了
+        self.assertIsNone(M.traffic_kbps(self.h.to_lua(samples[1:]), 1300, 600))  # 只有一个点
+
+    def test_sampled_every_minute_and_reported(self):
+        for i in range(12):
+            self.netdev(lan=i * 750_000)  # 每分钟 75 万字节 = 100 kbit/s
+            self.health()
+            self.h.now += 60
+        samples = self.json_file("/tmp/fleet/traffic.json")
+        self.assertLessEqual(len(samples), 15)
+        self.h.now -= 60
+        self.h.main("--now")
+        q = self.query()
+        self.assertEqual(q["kbps"], "100")
+        self.assertEqual((q["up"], q["mem"], q["rb"], q["sc"]), ("86400", "210", "0", "0"))
+
+
+class BootAndCrashTests(Base):
+    def boot(self, bid, uptime=60):
+        self.h.files["/proc/sys/kernel/random/boot_id"] = bid + "\n"
+        self.h.files["/proc/uptime"] = "%d.00 1.00\n" % uptime
+        self.h.files.pop("/tmp/fleet/proxy-pid", None)  # 内存盘清空了
+        self.h.files.pop("/tmp/fleet/proxy-crash.json", None)
+        self.h.files.pop("/tmp/fleet/traffic.json", None)
+
+    def counts(self):
+        rb, sc = self.h.M.health_counts(self.h.now)
+        return rb, sc
+
+    def test_reboots(self):
+        self.health()  # 第一次有这个记录：不算意外重启
+        self.assertEqual(self.counts(), (0, 0))
+        self.health()  # 同一次开机：不重复记
+        self.h.now += 3600
+        self.boot("boot-2")
+        self.health()
+        self.assertEqual(self.counts(), (1, 0))
+        self.assertIn("上次是意外重启（断电或死机）", self.h.logs)
+        # 自己重启的（管理页点的重启、升级）不算
+        self.h.files["/etc/fleet/planned-reboot"] = "1"
+        self.h.now += 3600
+        self.boot("boot-3")
+        self.health()
+        self.assertEqual(self.counts(), (1, 0))
+        self.assertNotIn("/etc/fleet/planned-reboot", self.h.files)
+        self.h.files["/etc/fleet/upgrade.json"] = json.dumps({"build": "old"})
+        self.h.now += 3600
+        self.boot("boot-4")
+        self.health()
+        self.assertEqual(self.counts(), (1, 0))
+        # 7 天前的不算了
+        self.h.now += 8 * 86400
+        self.assertEqual(self.counts(), (0, 0))
+
+    def test_proxy_crashes(self):
+        self.h.exec_map["pidof -s sing-box"] = "100\n"
+        self.health()
+        self.h.exec_map["pidof -s sing-box"] = "200\n"  # 进程号变了，不是自己重启的：崩了一次
+        self.h.now += 60
+        self.health()
+        self.assertEqual(self.counts(), (0, 1))
+        self.assertIn("代理进程意外退出过（已自动拉起）", self.h.logs)
+        self.h.exec_map["pidof -s sing-box"] = "300\n"
+        self.h.now += 60
+        self.health()
+        self.assertEqual(self.counts(), (0, 2))
+        # 刚写过闪存（开机记录）：10 分钟内只攒在内存盘
+        self.assertEqual(len(self.json_file("/etc/fleet/health-log.json")["crashes"]), 0)
+        self.h.now += 600
+        self.health()
+        self.assertEqual(len(self.json_file("/etc/fleet/health-log.json")["crashes"]), 2)
+        self.assertNotIn("/tmp/fleet/proxy-crash.json", self.h.files)
+        # 自己重启的（配置变了、管理页点的）不算
+        self.h.files["/tmp/fleet/proxy-planned"] = str(self.h.now)
+        self.h.exec_map["pidof -s sing-box"] = "400\n"
+        self.h.now += 60
+        self.health()
+        self.assertEqual(self.counts(), (0, 2))
+        # 看门狗发现代理没了、拉起来：算一次
+        self.h.files["/etc/fleet/proxy.json"] = "{}"
+        self.h.exec_map["pidof sing-box"] = ""  # 进程或防火墙规则没了
+        self.h.now += 600
+        self.health()
+        self.assertEqual(self.h.restarts, 1)
+        self.assertEqual(self.counts(), (0, 3))
+        self.h.main("--now")
+        self.assertEqual((self.query()["rb"], self.query()["sc"]), ("0", "3"))
+
+
+class IdleUpgradeTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.h.files["/etc/fleet/fw-sign.pub"] = PUB
+        self.ota = resp("ota")
+        self.h.exec_map["command -v usign"] = "/usr/bin/usign\n"
+        self.h.exec_map["df -k /tmp"] = "480000\n"
+        self.h.exec_map["wc -c"] = "%d\n" % self.ota["size"]
+        self.h.exec_map["sha256sum"] = "%s  /tmp/fleet-ota/fw.bin\n" % self.ota["sha256"]
+        self.h.files["/etc/fleet/state.json"] = json.dumps({"status": "active", "chain": "ok", "version": "x"})
+
+    def traffic(self, kbps):
+        step = kbps * 1000 // 8 * 60
+        samples = [{"t": self.h.now - 60 * (3 - i), "lan": step * i, "wifi": 0, "wan": 0, "ts": 0} for i in range(4)]
+        self.h.files["/tmp/fleet/traffic.json"] = json.dumps(samples)
+
+    def serve_ota(self, **change):
+        r = resp("active")
+        r["ota"] = dict(self.ota, **change)
+        self.serve(r)
+
+    def test_fixture_carries_idle(self):
+        self.assertEqual(self.ota["idle"], 1000)
+
+    def test_busy_house_waits(self):
+        self.traffic(5000)
+        self.serve_ota()
+        self.h.main("--now")
+        self.assertEqual(self.h.upgrades, [])
+        self.assertFalse(any("fleet-ota" in c for c in self.h.commands))  # 没白下载
+        self.assertIsNone(self.h.files.get("/etc/fleet/last_error"))  # 不算出错
+        self.assertTrue([l for l in self.h.logs if "家里正在用网（5000 kbit/s）" in l])
+
+    def test_quiet_house_upgrades_and_remembers_state(self):
+        self.traffic(20)
+        self.serve_ota()
+        self.h.main("--now")
+        self.assertEqual(self.h.upgrades, ["/tmp/fleet-ota/fw.bin"])
+        u = self.json_file("/etc/fleet/upgrade.json")
+        self.assertEqual((u["build"], u["target"]), (OLD, self.ota["version"]))
+        self.assertEqual((u["before"]["wifi"], u["before"]["chain"], u["before"]["setup"]), (2, "ok", True))
+        self.assertIn("/etc/fleet/planned-reboot", self.h.files)
+
+    def test_test_machine_ignores_traffic(self):
+        self.traffic(50000)
+        self.serve_ota(idle=0)
+        self.h.main("--now")
+        self.assertEqual(len(self.h.upgrades), 1)
+
+    def test_started_using_during_download(self):
+        self.traffic(20)
+        self.serve_ota()
+        self.h.run_map["sysupgrade -T"] = lambda cmd: self.traffic(8000) or 0  # 下载、校验的几分钟里有人开始用
+        self.h.main("--now")
+        self.assertEqual(self.h.upgrades, [])
+        self.assertNotIn("/etc/fleet/upgrade.json", self.h.files)
+
+    def test_validate_idle(self):
+        M = self.h.M
+        for bad in (-1, 1.5, 10 ** 8, "x"):
+            o = dict(self.ota, idle=bad)
+            res = M.validate_ota(self.h.to_lua(o), BOARD)
+            self.assertEqual(res[1] if isinstance(res, tuple) else None, "idle", bad)
+        o = dict(self.ota)
+        del o["idle"]  # 老服务器不给：不看
+        self.assertEqual(self.h.to_py(M.validate_ota(self.h.to_lua(o), BOARD))["idle"], 0)
+
+
+class SelfCheckTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.h.files["/etc/fleet/build_id"] = NEW + "\n"
+        self.h.files["/proc/uptime"] = "100.00 1.00\n"
+        self.h.files["/etc/fleet/proxy.json"] = "{}"
+        self.h.files["/etc/fleet/state.json"] = json.dumps({"status": "active", "chain": "ok", "version": "x"})
+        self.before = {"wifi": 2, "wan": True, "chain": "ok", "screen": False, "setup": True, "lan": True, "proxy": True}
+
+    def upgraded(self, before=None, build=OLD):
+        u = {"build": build, "target": NEW}
+        if before is not None:
+            u["before"] = before
+        self.h.files["/etc/fleet/upgrade.json"] = json.dumps(u)
+
+    def test_passes_and_reports(self):
+        self.upgraded(self.before)
+        self.health()
+        self.assertNotIn("chk", self.json_file("/etc/fleet/upgrade.json"))  # 开机不到 4 分钟
+        self.h.files["/proc/uptime"] = "250.00 1.00\n"
+        self.health()
+        u = self.json_file("/etc/fleet/upgrade.json")
+        self.assertEqual((u["build"], u["prev"], u["chk"]), (NEW, OLD, "ok"))
+        self.assertEqual(self.query()["chk"], NEW + ":ok")  # 马上同步报给服务器
+        self.assertIn("升级后自检通过（%s）" % NEW, self.h.logs)
+        n = len([c for c in self.h.commands if "/v1/config" in c])
+        self.health()  # 已经检过了：不再检、不再同步
+        self.assertEqual(len([c for c in self.h.commands if "/v1/config" in c]), n)
+        self.h.now += 86400
+        self.h.main("--now")
+        self.assertNotIn("chk", self.query())  # 只报 24 小时
+
+    def test_failure_needs_five_minutes(self):
+        self.upgraded(self.before)
+        self.h.files["/proc/uptime"] = "250.00 1.00\n"
+        broken = copy.deepcopy(WIRELESS_UP)
+        broken["radio1"]["up"] = False
+        self.h.exec_map["ubus call network.wireless status"] = json.dumps(broken)
+        self.h.exec_map["socks5h://127.0.0.1:7891"] = ""  # 海外链路不通
+        for _ in range(4):
+            self.health()
+            self.assertNotIn("chk", self.json_file("/etc/fleet/upgrade.json"))
+        self.health()
+        self.assertEqual(self.json_file("/etc/fleet/upgrade.json")["chk"], "wifi,chain")
+        self.assertEqual(self.query()["chk"], NEW + ":wifi,chain")
+
+    def test_recovers_within_five_minutes(self):
+        self.upgraded(self.before)
+        self.h.files["/proc/uptime"] = "250.00 1.00\n"
+        self.h.exec_map["nslookup www.baidu.com"] = ""
+        self.health()
+        self.health()
+        self.h.exec_map["nslookup www.baidu.com"] = "Name: www.baidu.com\n"  # DNS 好了
+        self.health()
+        self.assertEqual(self.json_file("/etc/fleet/upgrade.json")["chk"], "ok")
+
+    def test_from_old_firmware_without_before(self):
+        # 1.4.2 升上来：没有升级前的记录，按现在的配置判断
+        self.upgraded(build="old")
+        self.h.files["/proc/uptime"] = "250.00 1.00\n"
+        self.h.set_uci("fleet", "main", "enabled", "1")
+        self.h.cursor.committed["athena_led"] = self.h.to_lua([{".name": "general", ".type": "settings", "enabled": "1"}])
+        self.h.cursor.staged["athena_led"] = self.h.cursor.committed["athena_led"]
+        for _ in range(5):
+            self.health()
+        u = self.json_file("/etc/fleet/upgrade.json")
+        self.assertEqual((u["chk"], u["prev"]), ("screen", "old"))  # 屏幕开着却没在运行
+
+    def test_fresh_flash_and_same_build_are_skipped(self):
+        self.h.files["/proc/uptime"] = "250.00 1.00\n"
+        self.h.files["/etc/fleet/upgrade.json"] = json.dumps({"build": NEW, "fresh": True})
+        self.health()
+        self.assertNotIn("chk", self.json_file("/etc/fleet/upgrade.json"))
+        del self.h.files["/etc/fleet/upgrade.json"]
+        self.health()
+        self.assertNotIn("/etc/fleet/upgrade.json", self.h.files)
+
+
+class ActionTests(Base):
+    def act(self, aid, do):
+        self.answer = {"sync": False, "act": {"id": aid, "do": do}}
+
+    def test_reboot_and_ack_after_boot(self):
+        self.act(7, "reboot")
+        self.health()
+        self.assertEqual(self.h.reboots, 1)
+        self.assertIn("管理页让我重启（编号 7）", self.h.logs)
+        self.assertIn("/etc/fleet/planned-reboot", self.h.files)
+        self.health()  # 服务器还没收到回执，又给一次：同一个编号不再做
+        self.assertEqual(self.h.reboots, 1)
+        self.assertNotIn("ack=", self.pings[-1])  # 还是同一次开机：先不报
+        self.answer = {"sync": False}
+        self.h.files["/proc/sys/kernel/random/boot_id"] = "boot-2\n"
+        self.health()
+        self.assertIn("&ack=7:ok", self.pings[-1])
+        self.health()
+        self.assertNotIn("ack=", self.pings[-1])  # 回执送到了就不再带
+        self.assertEqual(self.h.M.health_counts(self.h.now)[0], 0)  # 自己重启的，不算意外重启
+
+    def test_reboot_that_did_not_happen(self):
+        self.act(8, "reboot")
+        self.health()
+        self.answer = {"sync": False}
+        self.h.now += 400
+        self.health()
+        self.assertIn("&ack=8:fail", self.pings[-1])
+
+    def test_restart_proxy(self):
+        self.act(9, "restart_proxy")
+        self.health()
+        self.assertEqual(self.h.restarts, 1)
+        self.answer = {"sync": False}
+        self.health()
+        self.assertIn("&ack=9:ok", self.pings[-1])
+
+    def test_unknown_actions_are_ignored(self):
+        for bad in ({"id": 1, "do": "rm -rf /"}, {"id": "x", "do": "reboot"}, {"id": 0, "do": "reboot"},
+                    {"id": 1.5, "do": "reboot"}, "reboot"):
+            self.answer = {"sync": False, "act": bad}
+            self.health()
+        self.assertEqual((self.h.reboots, self.h.restarts), (0, 0))
+        self.assertNotIn("/etc/fleet/action.json", self.h.files)
+
+    def test_diagnose_uploads_redacted_report(self):
+        uploads = []
+
+        def curl(cmd):
+            path = re.search(r"--data-binary @(\S+)", cmd).group(1)
+            uploads.append((cmd, self.h.files[path]))
+            return '{"ok": true}'
+        self.h.exec_map["curl -s -m 30 -H 'Content-Type: text/plain' --data-binary"] = curl
+        self.h.exec_map["logread -e sing-box"] = (
+            "sing-box: outbound vless uuid aaaaaaaa-1111-4111-8111-111111111111\n"
+            "sing-box: password=hunter2 in config\nsing-box: started\n")
+        self.h.exec_map["logread -e fleet-agent"] = "fleet-agent: login tskey-auth-abc123 used\n"
+        self.h.exec_map["ubus call network.interface.wan status"] = json.dumps(
+            {"proto": "pppoe", "up": True, "uptime": 3600, "ipv4-address": [{"address": "100.70.1.2"}],
+             "dns-server": ["223.5.5.5"]})
+        self.act(11, "diagnose")
+        self.health()
+        cmd, text = uploads[0]
+        self.assertIn("'http://100.64.0.9:8080/v1/diag?id=11'", cmd)
+        for want in ("== 基本 ==", "== 宽带 ==", "方式 pppoe，已连上", "默认路由走 pppoe-wan", "== 家里网络 ==",
+                     "radio0：开着", "== DNS ==", "== 管理通道 ==", "管理服务器", "== 代理 ==", "203.0.113.50",
+                     "sing-box: started"):
+            self.assertIn(want, text)
+        for secret in ("aaaaaaaa-1111", "hunter2", "tskey-auth"):
+            self.assertNotIn(secret, text)
+        self.assertNotIn("/tmp/fleet/diag.txt", self.h.files)
+        self.answer = {"sync": False}
+        self.health()
+        self.assertIn("&ack=11:ok", self.pings[-1])
+
+    def test_diagnose_upload_failed(self):
+        self.h.exec_map["curl -s -m 30 -H 'Content-Type: text/plain' --data-binary"] = ""
+        self.act(12, "diagnose")
+        self.health()
+        self.answer = {"sync": False}
+        self.health()
+        self.assertIn("&ack=12:fail", self.pings[-1])
+
+
+if __name__ == "__main__":
+    unittest.main()

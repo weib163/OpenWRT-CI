@@ -8,6 +8,9 @@
 --   代理进程或它的防火墙规则没了就重启代理，设置还没完成的 WiFi，
 --   并在雅典娜屏幕上插播提示（断网、管理通道断开、链路断开、到期倒计时、后台留言、改手机时区），
 --   屏幕编号旁边显示 WiFi 密码。
+-- 1.4.3 起：同步时还报健康数据（开机时长、7 天内意外重启和代理崩溃次数、可用内存、家里最近 10 分钟的流量），
+--   升级后新系统开机 4 分钟自检（WiFi、宽带、家里网络、代理、海外链路、管理通道、屏幕、上网设置页、DNS）并报给服务器；
+--   家里正在用网就先不刷机；执行管理页点的远程操作（只有重启、重启代理、诊断三种，不能下发任意命令）。
 -- fleet-agent --status：给“上网设置”页看的状态（JSON，不含密钥）。
 -- fleet-agent --proxy-init：代理服务启动前调用，没有配置时先写一份“海外断开、国内照常”的配置。
 -- fleet-agent --wifi-init：刷机或恢复出厂后第一次开机调用，设置这台的 WiFi 名字和密码。
@@ -18,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.2"
+M.VERSION = "1.4.3"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -44,6 +47,21 @@ M.SCREEN_PLACEHOLDER = "??????"
 M.SCREEN_URGENT_SECONDS = 8
 M.SCREEN_NOTE_SECONDS = 15
 M.PROXY_RESTART_STAMP = "/tmp/fleet/proxy-restart"
+-- 健康数据、升级后自检、远程操作（1.4.3）。写闪存的只有：每次开机一次、代理崩溃最多 10 分钟一次、升级前后、远程操作前后
+M.UPGRADE_FILE = "/etc/fleet/upgrade.json" -- 随升级保留：这版的编译号、升级前的状态、新系统的自检结果
+M.HEALTH_LOG = "/etc/fleet/health-log.json" -- 随升级保留：7 天内的开机、代理崩溃记录
+M.CRASH_PENDING = "/tmp/fleet/proxy-crash.json" -- 还没写进闪存的代理崩溃
+M.PROXY_PID_FILE = "/tmp/fleet/proxy-pid"
+M.PROXY_PLANNED = "/tmp/fleet/proxy-planned" -- 自己重启代理的时间：之后 2 分钟内进程号变了不算崩溃
+M.PLANNED_REBOOT = "/etc/fleet/planned-reboot" -- 自己要重启前写：下次开机不算意外重启
+M.TRAFFIC_FILE = "/tmp/fleet/traffic.json"
+M.CHECK_TRIES_FILE = "/tmp/fleet/check-tries"
+M.ACTION_FILE = "/etc/fleet/action.json" -- 最近一次远程操作和它的回执有没有送到
+M.DIAG_FILE = "/tmp/fleet/diag.txt"
+M.HEALTH_DAYS = 7
+M.CHECK_AFTER = 240 -- 开机 4 分钟后自检
+M.CHECK_TRIES = 5 -- 连续 5 分钟不过才算不过（宽带临时断一下这种不算）
+M.ACTIONS = { reboot = "重启", restart_proxy = "重启代理", diagnose = "诊断" }
 -- 指定域名停用名单（16 个）：环境检测不达标时自动拦，达标时放行。
 -- 服务器每次同步也会下发一份名单（domain_block_domains），有下发的用下发的，没有就用这里这份。
 M.BLOCK_DOMAINS = { "claude.ai", "anthropic.com", "claude.com", "claudeusercontent.com",
@@ -410,7 +428,21 @@ function M.validate_ota(o, board)
 	if not sha or #sha ~= 64 or not sha:match("^%x+$") then return nil, "sha256" end
 	local size = tonumber(o.size)
 	if not size or size ~= math.floor(size) or size < 1024 or size > 200 * 1024 * 1024 then return nil, "size" end
-	return { version = v, board = board, url = url, sig = sig, sha256 = sha:lower(), size = size }
+	-- 1.4.3：家里流量超过 idle（kbit/s）就先不刷机；0 或没给 = 不看
+	if o.idle ~= nil and type(o.idle) ~= "number" then return nil, "idle" end
+	local idle = o.idle or 0
+	if idle ~= math.floor(idle) or idle < 0 or idle > 10000000 then return nil, "idle" end
+	return { version = v, board = board, url = url, sig = sig, sha256 = sha:lower(), size = size, idle = idle }
+end
+
+-- 管理页点的远程操作：{id=编号, do=reboot|restart_proxy|diagnose}，别的一律不认
+function M.validate_action(a)
+	if type(a) ~= "table" then return nil end
+	local id = tonumber(a.id)
+	if not id or id ~= math.floor(id) or id < 1 or id > 9999999999 then return nil end
+	local act = a["do"]
+	if type(act) ~= "string" or not M.ACTIONS[act] then return nil end
+	return { id = id, act = act }
 end
 
 -- ------------------------------------------------------------ JSON（键排好序：同样的配置每次生成的文字一模一样）
@@ -859,6 +891,8 @@ M.env = {
 	relogin = function() os.execute("/usr/bin/ts-autologin.sh --recover >/dev/null 2>&1 &") end,
 	-- 保留配置升级；等几秒让日志写完
 	upgrade = function(img) os.execute("( sleep 5; sysupgrade " .. shell_quote(img) .. " ) >/dev/null 2>&1 &") end,
+	-- 管理页点了重启：等几秒让日志写完
+	reboot = function() os.execute("( sleep 3; reboot ) >/dev/null 2>&1 &") end,
 }
 
 local function json()
@@ -871,6 +905,12 @@ end
 
 local function trim(s)
 	return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- 自己重启代理：记下时间，进程号变了不算崩溃
+local function restart_proxy()
+	M.env.write(M.PROXY_PLANNED, tostring(M.env.now()))
+	M.env.restart_proxy()
 end
 
 -- 在 tailscale status --json 里找带 tag:fleet 标签的下发服务器，返回它的 IPv4
@@ -1076,13 +1116,18 @@ end
 function M.wan_up()
 	local routes = M.env.read("/proc/net/route")
 	if not routes then return nil end
-	for line in routes:gmatch("[^\n]+") do
-		local dest, flags, mask = line:match("^%S+%s+(%x+)%s+%x+%s+(%x+)%s+%S+%s+%S+%s+%S+%s+(%x+)")
+	return M.wan_iface() ~= nil
+end
+
+-- 默认路由走的网口（宽带口，比如 pppoe-wan、wan、eth0）；没有返回 nil
+function M.wan_iface()
+	for line in (M.env.read("/proc/net/route") or ""):gmatch("[^\n]+") do
+		local iface, dest, flags, mask = line:match("^(%S+)%s+(%x+)%s+%x+%s+(%x+)%s+%S+%s+%S+%s+%S+%s+(%x+)")
 		if dest == "00000000" and mask == "00000000" and (tonumber(flags, 16) or 0) % 2 == 1 then
-			return true
+			return iface
 		end
 	end
-	return false
+	return nil
 end
 
 -- 屏幕编号：设备名（ts-autologin 设成“型号-12 位 MAC”）的最后 6 位，大写；拿不到设备名就用 br-lan 的 MAC
@@ -1350,6 +1395,8 @@ function M.ota(o, base)
 	if tries > 0 and M.env.now() - (tonumber(att.started) or 0) < 900 then return nil, false end
 	local free_kb = tonumber(M.env.exec("df -k /tmp 2>/dev/null | awk 'NR==2 {print $4}'"):match("%d+") or "0")
 	if free_kb * 1024 < o.size * 1.2 + 16 * 1024 * 1024 then return "ota_space", false end
+	-- 家里正在用网：这次先不升（服务器下次同步再给）
+	if M.busy(o.idle) then return nil, false end
 
 	local img, sig = M.OTA_DIR .. "/fw.bin", M.OTA_DIR .. "/fw.bin.sig"
 	local function cleanup() M.env.run("rm -rf " .. M.OTA_DIR) end
@@ -1379,10 +1426,428 @@ function M.ota(o, base)
 		cleanup()
 		return "ota_image", false
 	end
+	-- 下载要几分钟：刷机前再看一眼家里有没有人开始用网
+	if M.busy(o.idle) then
+		cleanup()
+		return nil, false
+	end
+	-- 记下升级前的状态（随升级保留），新系统开机后对照着自检
+	local sok, snap = pcall(M.snapshot, M.read_json(M.STATE_FILE) or {})
+	M.write_json(M.UPGRADE_FILE, { build = M.build_id(), target = o.version, before = sok and snap or nil })
+	M.env.write(M.PLANNED_REBOOT, tostring(M.env.now()))
 	M.write_json(M.OTA_FILE, { version = o.version, tries = tries + 1, started = M.env.now() })
 	M.env.log("升级包校验通过，开始升级到 " .. o.version .. "（保留配置），路由器会自动重启")
 	M.env.upgrade(img)
 	return nil, true
+end
+
+-- ------------------------------------------------------------ 健康数据（1.4.3）
+function M.uptime()
+	return tonumber((M.env.read("/proc/uptime") or ""):match("^(%d+)"))
+end
+
+-- 可用内存（MB）
+function M.mem_mb()
+	local kb = tonumber((M.env.read("/proc/meminfo") or ""):match("MemAvailable:%s*(%d+)"))
+	return kb and math.floor(kb / 1024) or nil
+end
+
+-- 只留 7 天内的记录（开机记录是 {t=时间, p=是不是自己重启的}，崩溃记录是时间）
+local function recent(list, now)
+	local out = {}
+	for _, e in ipairs(type(list) == "table" and list or {}) do
+		local t = type(e) == "table" and tonumber(e.t) or tonumber(e)
+		if t and t > now - M.HEALTH_DAYS * 86400 and t <= now + 86400 then out[#out + 1] = e end
+	end
+	while #out > 100 do table.remove(out, 1) end
+	return out
+end
+
+function M.health_log(now)
+	local h = M.read_json(M.HEALTH_LOG) or {}
+	return { boot_id = type(h.boot_id) == "string" and h.boot_id or nil, boots = recent(h.boots, now),
+		crashes = recent(h.crashes, now), saved_at = tonumber(h.saved_at) or 0 }
+end
+
+-- 写闪存：顺带把内存盘里攒着的代理崩溃并进来
+function M.save_health_log(h, now)
+	for _, t in ipairs(recent(M.read_json(M.CRASH_PENDING), now)) do h.crashes[#h.crashes + 1] = t end
+	M.env.remove(M.CRASH_PENDING)
+	M.write_json(M.HEALTH_LOG, { boot_id = h.boot_id, boots = array(recent(h.boots, now)),
+		crashes = array(recent(h.crashes, now)), saved_at = now })
+end
+
+-- 代理崩了一次：先记在内存盘，最多 10 分钟写一次闪存
+function M.note_crash(now)
+	local p = recent(M.read_json(M.CRASH_PENDING), now)
+	p[#p + 1] = now
+	M.write_json(M.CRASH_PENDING, array(p))
+	local h = M.health_log(now)
+	if now - h.saved_at >= 600 then M.save_health_log(h, now) end
+end
+
+-- 7 天内的 (意外重启次数, 代理崩溃次数)
+function M.health_counts(now)
+	local h = M.health_log(now)
+	local rb = 0
+	for _, b in ipairs(h.boots) do
+		if type(b) == "table" and not b.p then rb = rb + 1 end
+	end
+	return rb, #h.crashes + #recent(M.read_json(M.CRASH_PENDING), now)
+end
+
+-- 新开机就记一笔：自己重启的（升级、管理页点的重启）、第一次装这个记录的，不算意外重启
+function M.track_boot(now)
+	local bid = trim(M.env.read("/proc/sys/kernel/random/boot_id"))
+	if bid == "" then return false end
+	local first = M.read_json(M.HEALTH_LOG) == nil
+	local h = M.health_log(now)
+	if h.boot_id == bid then return false end
+	local u = M.read_json(M.UPGRADE_FILE)
+	local build = M.build_id()
+	local planned = first or M.env.exists(M.PLANNED_REBOOT) or (u ~= nil and build ~= "" and u.build ~= build)
+	M.env.remove(M.PLANNED_REBOOT)
+	local b = { t = now - (M.uptime() or 0) }
+	if planned then b.p = true end
+	h.boots[#h.boots + 1] = b
+	h.boot_id = bid
+	M.save_health_log(h, now)
+	if not planned then M.env.log("上次是意外重启（断电或死机）") end
+	return true
+end
+
+-- 代理进程号变了、又不是自己重启的：算崩了一次（procd 5 秒后自动拉起）
+function M.track_proxy(now)
+	local pid = M.env.exec("pidof -s sing-box 2>/dev/null"):match("^%s*(%d+)")
+	if not pid then return false end
+	local last = trim(M.env.read(M.PROXY_PID_FILE))
+	if pid == last then return false end
+	M.env.write(M.PROXY_PID_FILE, pid)
+	if last == "" then return false end
+	local planned = tonumber(trim(M.env.read(M.PROXY_PLANNED))) or 0
+	if now - planned <= 120 then return false end
+	M.env.log("代理进程意外退出过（已自动拉起）")
+	M.note_crash(now)
+	return true
+end
+
+-- 家里设备的流量计数（字节，收发合计）：br-lan、无线接口合计、宽带口、管理通道（tailscale0）
+function M.traffic_counters()
+	local dev = {}
+	for line in (M.env.read("/proc/net/dev") or ""):gmatch("[^\n]+") do
+		local name, rest = line:match("^%s*([%w%._@%-]+):%s*(.*)$")
+		if name then
+			local f = {}
+			for n in rest:gmatch("%d+") do f[#f + 1] = tonumber(n) end
+			if #f >= 9 then dev[name] = f[1] + f[9] end
+		end
+	end
+	local wifi, any = 0, false
+	for name, b in pairs(dev) do
+		if name:match("^wlan") or name:match("^phy%d+%-ap") or name:match("^ath%d") then
+			wifi, any = wifi + b, true
+		end
+	end
+	local wan = M.wan_iface()
+	return { lan = dev["br-lan"], wifi = any and wifi or nil, wan = wan and dev[wan] or nil, ts = dev["tailscale0"] }
+end
+
+-- 每分钟采一次，留 15 分钟
+function M.traffic_sample(now)
+	local list = {}
+	for _, x in ipairs(M.read_json(M.TRAFFIC_FILE) or {}) do
+		if type(x) == "table" and tonumber(x.t) and tonumber(x.t) > now - 900 and tonumber(x.t) < now then
+			list[#list + 1] = x
+		end
+	end
+	local c = M.traffic_counters()
+	c.t = now
+	list[#list + 1] = c
+	M.write_json(M.TRAFFIC_FILE, array(list))
+end
+
+-- 最近 window 秒家里的流量（kbit/s）。三个数取最大：br-lan（家里设备上网都过它）、无线接口合计、
+-- 宽带口减去管理通道（路由器自己下载升级包走管理通道，不算）。硬件加速可能让某个计数不涨，所以取最大。
+-- 采样不够或者停了返回 nil
+function M.traffic_kbps(samples, now, window)
+	local last = samples[#samples]
+	if type(last) ~= "table" or not tonumber(last.t) or now - last.t > 180 then return nil end
+	local first
+	for _, x in ipairs(samples) do
+		if type(x) == "table" and tonumber(x.t) and last.t - x.t <= window then
+			first = x
+			break
+		end
+	end
+	if not first or last.t - first.t < 50 then return nil end
+	local function d(k)
+		local a, b = tonumber(first[k]), tonumber(last[k])
+		if a and b and b >= a then return b - a end
+		return nil
+	end
+	local wan, ts = d("wan"), d("ts")
+	local best = math.max(d("lan") or 0, d("wifi") or 0, wan and math.max(0, wan - (ts or 0)) or 0)
+	return math.floor(best * 8 / 1000 / (last.t - first.t) + 0.5)
+end
+
+-- 家里最近 3 分钟流量超过 idle（kbit/s）算有人在用；idle 为 0、或者没有采样，不拦
+function M.busy(idle)
+	if not idle or idle <= 0 then return false end
+	local kbps = M.traffic_kbps(M.read_json(M.TRAFFIC_FILE) or {}, M.env.now(), 180)
+	if kbps and kbps >= idle then
+		M.env.log("家里正在用网（" .. kbps .. " kbit/s），这次先不升级，等没人用的时候")
+		return true
+	end
+	return false
+end
+
+-- 每分钟（--health）：开机记录、代理崩溃、流量采样；攒着的崩溃满 10 分钟写一次闪存
+function M.track_health(now)
+	M.track_boot(now)
+	M.track_proxy(now)
+	M.traffic_sample(now)
+	local h = M.health_log(now)
+	if now - h.saved_at >= 600 and #recent(M.read_json(M.CRASH_PENDING), now) > 0 then M.save_health_log(h, now) end
+end
+
+-- 同步时报的健康数据和升级后自检结果（拼在 /v1/config 的参数后面）
+function M.health_query(build)
+	local now = M.env.now()
+	local q = ""
+	local up = M.uptime()
+	if up then q = q .. "&up=" .. up end
+	local rb, sc = M.health_counts(now)
+	q = q .. "&rb=" .. rb .. "&sc=" .. sc
+	local mem = M.mem_mb()
+	if mem then q = q .. "&mem=" .. mem end
+	local kbps = M.traffic_kbps(M.read_json(M.TRAFFIC_FILE) or {}, now, 600)
+	if kbps then q = q .. "&kbps=" .. kbps end
+	-- 新系统的自检结果：报 24 小时
+	local u = M.read_json(M.UPGRADE_FILE)
+	if build ~= "" and u and u.build == build and type(u.chk) == "string" and u.chk:match("^[a-z,]+$")
+		and now - (tonumber(u.chk_at) or 0) < 86400 then
+		q = q .. "&chk=" .. urlencode(build .. ":" .. u.chk)
+	end
+	return q
+end
+
+-- ------------------------------------------------------------ 升级后自检（1.4.3）
+local function running(name)
+	return M.env.exec("pidof " .. name .. " >/dev/null 2>&1 && echo ok"):match("ok") ~= nil
+end
+
+-- 现在的状态（升级前记一份，新系统开机后对照）
+function M.snapshot(state)
+	local s = { wan = M.wan_up() == true, chain = type(state) == "table" and state.chain or nil }
+	local ok, w = pcall(json().parse, M.env.exec("ubus call network.wireless status 2>/dev/null"))
+	if ok and type(w) == "table" then
+		local up, enabled = 0, 0
+		for _, r in pairs(w) do
+			if type(r) == "table" and r.disabled ~= true then
+				enabled = enabled + 1
+				if r.up == true then up = up + 1 end
+			end
+		end
+		s.wifi, s.wifi_enabled = up, enabled
+	end
+	s.lan = running("dnsmasq")
+	s.proxy = M.env.exec("pidof sing-box >/dev/null 2>&1 && nft list table inet sing-box >/dev/null 2>&1 && echo ok")
+		:match("ok") ~= nil
+	s.screen = running("athena_led")
+	s.setup = running("uhttpd")
+	return s
+end
+
+function M.dns_ok()
+	return M.env.exec("nslookup www.baidu.com 127.0.0.1 2>/dev/null"):match("Name:") ~= nil
+end
+
+-- 自检：返回没过的项（代码列表）
+function M.self_check(before, ctx)
+	before = type(before) == "table" and before or {}
+	local state = ctx.state or {}
+	local now = M.snapshot(state)
+	local fails = {}
+	local function fail(code) fails[#fails + 1] = code end
+	-- 升级前开着几个无线，现在也要开着几个（没有升级前的记录：配置里启用的都要开着）
+	local want = tonumber(before.wifi) or now.wifi_enabled
+	if want and now.wifi and now.wifi < want then fail("wifi") end
+	if before.wan ~= false and not now.wan then fail("wan") end
+	if not now.lan then fail("lan") end
+	if M.env.read(M.PROXY_FILE) and not now.proxy then fail("proxy") end
+	if not ctx.ts_up then fail("ts") end
+	local screen_on = M.env.cursor():get("athena_led", "general", "enabled") == "1"
+	if (before.screen == true or (before.screen == nil and screen_on)) and not now.screen then fail("screen") end
+	if before.setup ~= false and not now.setup then fail("setup") end
+	-- 海外链路：升级前是通的（没有记录：开通了、上一轮查着是通的），经 VPN 查一次出口
+	local chain = before.chain == "ok" or (before.chain == nil and state.status == "active" and state.chain == "ok")
+	if chain and now.wan and not M.probe() then fail("chain") end
+	if now.wan and not M.dns_ok() then fail("dns") end
+	return fails
+end
+
+-- 刚升级上来（随升级保留的 upgrade.json 里的编译号和现在的不一样）：开机 4 分钟后自检，
+-- 连续 5 分钟不过才算不过。返回刚得出的结果（"ok" 或 "wifi,chain"），没得出返回 nil
+function M.post_upgrade_check(ctx)
+	local build = M.build_id()
+	if build == "" then return nil end
+	local u = M.read_json(M.UPGRADE_FILE)
+	if not u or u.build == build then return nil end
+	if (M.uptime() or 0) < M.CHECK_AFTER then return nil end
+	local fails = M.self_check(u.before, ctx)
+	if #fails > 0 then
+		local tries = (tonumber(trim(M.env.read(M.CHECK_TRIES_FILE))) or 0) + 1
+		if tries < M.CHECK_TRIES then
+			M.env.write(M.CHECK_TRIES_FILE, tostring(tries))
+			return nil
+		end
+	end
+	M.env.remove(M.CHECK_TRIES_FILE)
+	local result = #fails == 0 and "ok" or table.concat(fails, ",")
+	M.write_json(M.UPGRADE_FILE, { build = build, prev = type(u.build) == "string" and u.build or nil,
+		chk = result, chk_at = M.env.now() })
+	M.env.log(result == "ok" and ("升级后自检通过（" .. build .. "）")
+		or ("升级后自检没过：" .. result .. "（" .. build .. "）"))
+	return result
+end
+
+-- ------------------------------------------------------------ 远程操作（1.4.3）
+-- 只做三种：重启、重启代理、诊断。同一个编号只做一次（回执没送到时服务器会再给）。返回做成没有
+function M.do_action(a, base)
+	local done = M.read_json(M.ACTION_FILE)
+	if done and tonumber(done.id) == a.id then return nil end
+	M.env.log("管理页让我" .. M.ACTIONS[a.act] .. "（编号 " .. a.id .. "）")
+	local rec = { id = a.id, act = a.act, ok = true, at = M.env.now() }
+	if a.act == "reboot" then
+		rec.boot_id = trim(M.env.read("/proc/sys/kernel/random/boot_id"))
+		M.write_json(M.ACTION_FILE, rec) -- 开机后在 ping 里报回执
+		M.env.write(M.PLANNED_REBOOT, tostring(M.env.now()))
+		M.env.reboot()
+		return true
+	elseif a.act == "restart_proxy" then
+		restart_proxy()
+		M.env.sleep(5)
+		rec.ok = running("sing-box")
+	elseif a.act == "diagnose" then
+		M.env.write(M.DIAG_FILE, M.diagnose())
+		local out = M.env.exec("curl -s -m 30 -H 'Content-Type: text/plain' --data-binary @" .. M.DIAG_FILE .. " "
+			.. shell_quote(base .. "/v1/diag?id=" .. a.id) .. " 2>/dev/null")
+		M.env.remove(M.DIAG_FILE)
+		rec.ok = out:match('"ok"%s*:%s*true') ~= nil
+		if not rec.ok then M.env.log("诊断结果没传上去") end
+	end
+	M.write_json(M.ACTION_FILE, rec)
+	return rec.ok
+end
+
+-- 去掉可能带密码、密钥、节点 UUID 的内容
+function M.redact(text)
+	text = text:gsub("%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x", "[uuid]")
+	text = text:gsub("tskey%-[%w%-]+", "[key]")
+	local out = {}
+	for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+		local l = line:lower()
+		local secret = false
+		for _, w in ipairs({ "password", "passwd", "psk", "secret", "token", "private", "authkey", "key=" }) do
+			if l:find(w, 1, true) then secret = true end
+		end
+		out[#out + 1] = secret and "[这一行可能有密码，已去掉]" or line
+	end
+	return table.concat(out, "\n")
+end
+
+local function tail(text, n)
+	local lines = {}
+	for line in tostring(text or ""):gmatch("[^\n]+") do lines[#lines + 1] = line end
+	return table.concat(lines, "\n", math.max(1, #lines - n + 1))
+end
+
+-- 一键诊断：宽带、家里网络、DNS、国内外连通、管理通道、代理、最近日志（纯文本，最多 30 KB）
+function M.diagnose()
+	local now = M.env.now()
+	local out = {}
+	local function add(title, text)
+		text = trim(text)
+		out[#out + 1] = "== " .. title .. " =="
+		out[#out + 1] = text ~= "" and text or "（没有）"
+		out[#out + 1] = ""
+	end
+	local function sh(cmd, n) return tail(M.env.exec(cmd .. " 2>&1"), n or 20) end
+	local state = M.read_json(M.STATE_FILE) or {}
+	local rb, sc = M.health_counts(now)
+	local total = tonumber((M.env.read("/proc/meminfo") or ""):match("MemTotal:%s*(%d+)"))
+	add("基本", string.format("时间 %s\n开机 %s 秒；负载 %s\n固件 %s（编译号 %s），脚本 %s，型号 %s\n"
+		.. "可用内存 %s MB / 共 %s MB；CPU %s℃\n%s",
+		os.date("!%Y-%m-%d %H:%M:%S UTC", now), tostring(M.uptime() or "?"), trim(M.env.read("/proc/loadavg")),
+		M.firmware_version(), M.build_id(), M.VERSION, M.board_name(), tostring(M.mem_mb() or "?"),
+		total and tostring(math.floor(total / 1024)) or "?", tostring(M.cpu_temp() or "?"), sh("df -h /overlay /tmp", 4)))
+	local kbps = M.traffic_kbps(M.read_json(M.TRAFFIC_FILE) or {}, now, 600)
+	add("健康（7 天）", string.format("意外重启 %d 次，代理崩溃 %d 次；最近 10 分钟家里流量 %s",
+		rb, sc, kbps and (kbps .. " kbit/s") or "不知道"))
+	local wan = M.wan_iface()
+	local wtxt = "默认路由走 " .. (wan or "（没有：宽带断了）")
+	local ok, ws = pcall(json().parse, M.env.exec("ubus call network.interface.wan status 2>/dev/null"))
+	if ok and type(ws) == "table" then
+		local addr = type(ws["ipv4-address"]) == "table" and type(ws["ipv4-address"][1]) == "table"
+			and ws["ipv4-address"][1].address or "-"
+		wtxt = wtxt .. string.format("\n方式 %s，%s，已连 %s 秒，地址 %s，DNS %s", tostring(ws.proto),
+			ws.up and "已连上" or "没连上", tostring(ws.uptime or 0), tostring(addr),
+			type(ws["dns-server"]) == "table" and table.concat(ws["dns-server"], " ") or "-")
+	end
+	add("宽带", wtxt)
+	local ltxt = string.format("dnsmasq %s，上网设置页 %s；DHCP 分出去 %s 个地址",
+		running("dnsmasq") and "在运行" or "没运行", running("uhttpd") and "在运行" or "没运行",
+		trim(M.env.exec("wc -l < /tmp/dhcp.leases 2>/dev/null")) ~= "" and trim(M.env.exec("wc -l < /tmp/dhcp.leases 2>/dev/null")) or "?")
+	local wok, w = pcall(json().parse, M.env.exec("ubus call network.wireless status 2>/dev/null"))
+	if wok and type(w) == "table" then
+		local names = {}
+		for name in pairs(w) do names[#names + 1] = name end
+		table.sort(names)
+		for _, name in ipairs(names) do
+			local r = w[name]
+			if type(r) == "table" then
+				local line = string.format("%s：%s", name, r.disabled and "关了" or (r.up and "开着" or "没起来"))
+				for _, i in ipairs(type(r.interfaces) == "table" and r.interfaces or {}) do
+					if type(i) == "table" and type(i.ifname) == "string" and i.ifname:match("^[%w%._%-]+$") then
+						line = line .. string.format("，%s 连着 %s 台", i.ifname,
+							trim(M.env.exec("iw dev " .. i.ifname .. " station dump 2>/dev/null | grep -c '^Station'")))
+					end
+				end
+				ltxt = ltxt .. "\n" .. line
+			end
+		end
+	end
+	add("家里网络", ltxt)
+	add("DNS", sh("nslookup www.baidu.com 127.0.0.1", 6) .. "\n" .. sh("nslookup www.google.com 127.0.0.1", 6))
+	add("国内", sh("ping -c 3 -W 2 223.5.5.5", 3) .. "\n百度："
+		.. sh("curl -s -o /dev/null -m 10 -w '%{http_code} %{time_total}s' https://www.baidu.com", 1))
+	local ts = M.env.exec("tailscale status --json 2>/dev/null")
+	local tok, t = pcall(json().parse, ts)
+	local ttxt = "Tailscale " .. M.tailscale_version()
+	if tok and type(t) == "table" then
+		ttxt = ttxt .. string.format("：%s，%s", tostring(t.BackendState),
+			type(t.Self) == "table" and (t.Self.Online == false and "离线" or "在线") or "-")
+		for _, peer in pairs(t.Peer or {}) do
+			for _, tag in ipairs(type(peer) == "table" and peer.Tags or {}) do
+				if tag == M.FLEET_TAG then
+					ttxt = ttxt .. string.format("\n管理服务器：%s，%s", peer.Online and "在线" or "离线",
+						(type(peer.CurAddr) == "string" and peer.CurAddr ~= "") and ("直连 " .. peer.CurAddr)
+						or ("经中转 " .. tostring(peer.Relay or "?")))
+				end
+			end
+		end
+	end
+	add("管理通道", ttxt)
+	add("代理", string.format("状态 %s，链路 %s；sing-box %s，防火墙规则 %s\n经 VPN 的出口：%s\ngstatic：%s",
+		tostring(state.status or "-"), tostring(state.chain or "-"), running("sing-box") and "在运行" or "没运行",
+		M.env.exec("nft list table inet sing-box >/dev/null 2>&1 && echo ok"):match("ok") and "在" or "没了",
+		M.probe() or "查不到",
+		sh("curl -s -o /dev/null -m 15 -x socks5h://127.0.0.1:" .. M.PROBE_PORT
+			.. " -w '%{http_code} %{time_total}s' https://www.gstatic.com/generate_204", 1)))
+	add("最近日志：fleet-agent", sh("logread -e fleet-agent", 40))
+	add("最近日志：sing-box", sh("logread -e sing-box", 40))
+	add("内核", sh("dmesg", 20))
+	return M.redact(table.concat(out, "\n")):sub(1, 30000)
 end
 
 -- 每台路由器用自己的内网地址做随机种子，200 台同时被 cron 叫醒也会错开请求
@@ -1445,6 +1910,9 @@ function M.run(opts)
 	if health.temp then
 		url = url .. string.format("&temp=%d&hot=%d", health.temp, health.hot and 1 or 0)
 	end
+	-- 健康数据、升级后自检结果（出错也不能影响正常同步）
+	local hq_ok, hq = pcall(M.health_query, build)
+	if hq_ok then url = url .. hq else M.env.log("健康数据没报：" .. tostring(hq)) end
 	local body = M.fetch(url, tonumber(conf.timeout) or 20)
 	if not body then
 		M.env.log("连不上下发服务或它暂时出错，保持现有配置")
@@ -1474,7 +1942,7 @@ function M.run(opts)
 		M.env.log("代理配置有问题（" .. res.code .. "）：" .. (why[res.code] or ""))
 	end
 	if res.proxy then
-		M.env.restart_proxy()
+		restart_proxy()
 		M.env.log("代理配置已更新（" .. resp.status .. "，" .. tostring(res.mode) .. "），重启代理")
 	end
 	if res.dns then M.env.restart_dnsmasq() end
@@ -1621,6 +2089,9 @@ function M.health_run()
 	if fleet_on and health.temp and health.hot ~= M.reported_hot() then
 		sync({ now = true })
 	end
+	-- 健康数据：开机记录、代理崩溃、家里流量
+	local hok, herr = pcall(M.track_health, M.env.now())
+	if not hok then M.env.log("记录健康数据出错：" .. tostring(herr)) end
 
 	local ok, v = pcall(json().parse, M.env.exec("tailscale status --json 2>/dev/null"))
 	local ts = ok and type(v) == "table" and v or nil
@@ -1634,10 +2105,24 @@ function M.health_run()
 	M.proxy_watchdog()
 
 	local state = M.read_json(M.STATE_FILE) or {}
-	-- 管理页刚续费、改了设置：服务器说有变化就马上同步（不用等 10 分钟）
-	if fleet_on and ts_up and M.ping(conf, ts, state) then
-		sync({ now = true })
-		state = M.read_json(M.STATE_FILE) or {}
+	-- 刚升级上来：开机 4 分钟后自检，有结果马上同步报给服务器
+	local cok, checked = pcall(M.post_upgrade_check, { state = state, ts_up = ts_up })
+	if not cok then M.env.log("升级后自检出错：" .. tostring(checked)) end
+	if fleet_on and cok and checked then sync({ now = true }) end
+	-- 管理页刚续费、改了设置：服务器说有变化就马上同步（不用等 10 分钟）；有远程操作就做
+	if fleet_on and ts_up then
+		local want_sync, act, base = M.ping(conf, ts, state)
+		if want_sync then
+			sync({ now = true })
+			state = M.read_json(M.STATE_FILE) or {}
+		end
+		if act then
+			local aok, aerr = pcall(M.do_action, act, base)
+			if not aok then
+				M.env.log("远程操作出错：" .. tostring(aerr))
+				M.write_json(M.ACTION_FILE, { id = act.id, act = act.act, ok = false, at = M.env.now() })
+			end
+		end
 	end
 	local _, wifi_key = M.wifi_info(c)
 	local lan_ip = c:get("network", "lan", "ipaddr")
@@ -1679,14 +2164,32 @@ function M.ensure_setup_redirect(c, lan_ip)
 	return true
 end
 
--- 每分钟一次的轻量询问：服务器回 {"sync": true}（管理页刚续费、改了设置）就马上同步
+-- 每分钟一次的轻量询问：服务器回 {"sync": true}（管理页刚续费、改了设置）就马上同步；
+-- 回复里带 act（管理页点的远程操作）就返回给调用方去做。上次做完的操作在这里带上回执（ack=编号:ok|fail）。
+-- 返回 (要不要同步, 远程操作 或 nil, 服务器地址)
 function M.ping(conf, ts, state)
 	local base = M.server_base(conf, ts)
 	if not base then return false end
 	local ver = (type(state.version) == "string" and state.version:match("^%x*$")) and state.version or ""
-	local body = M.fetch(base .. "/v1/ping?ver=" .. ver, 5)
+	local done = M.read_json(M.ACTION_FILE)
+	local ack = ""
+	if done and tonumber(done.id) and not done.acked then
+		local ok = done.ok == true
+		-- 重启：开机后才报做完；5 分钟了还是同一次开机，就是没重启成
+		local waiting = false
+		if done.act == "reboot" and done.boot_id and done.boot_id == trim(M.env.read("/proc/sys/kernel/random/boot_id")) then
+			if M.env.now() - (tonumber(done.at) or 0) < 300 then waiting = true else ok = false end
+		end
+		if not waiting then ack = string.format("&ack=%d:%s", tonumber(done.id), ok and "ok" or "fail") end
+	end
+	local body = M.fetch(base .. "/v1/ping?ver=" .. ver .. ack, 5)
 	local ok, v = pcall(json().parse, body or "")
-	return ok and type(v) == "table" and v.sync == true
+	if not ok or type(v) ~= "table" then return false end
+	if ack ~= "" then
+		done.acked = true
+		M.write_json(M.ACTION_FILE, done)
+	end
+	return v.sync == true, M.validate_action(v.act), base
 end
 
 local function tailscale_status()
@@ -1903,7 +2406,8 @@ function M.proxy_watchdog()
 	if M.env.now() - last < 300 then return false end
 	M.env.write(M.PROXY_RESTART_STAMP, tostring(M.env.now()))
 	M.env.log("代理没在运行或防火墙规则丢了，重启代理")
-	M.env.restart_proxy()
+	pcall(M.note_crash, M.env.now())
+	restart_proxy()
 	return true
 end
 

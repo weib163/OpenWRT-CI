@@ -138,6 +138,8 @@ class AgentHarness:
         env.restart_screen = self._restart_screen
         env.relogin = self._relogin
         env.upgrade = lambda img: self.upgrades.append(img)
+        self.reboots = 0
+        env.reboot = self._reboot
         self.dnsmasq_restarts = 0
         self.wifi_reloads = 0
         self.cursor = self.new_cursor(self.to_lua(copy.deepcopy(DEFAULT_UCI)))
@@ -204,6 +206,9 @@ class AgentHarness:
 
     def _relogin(self):
         self.relogins += 1
+
+    def _reboot(self):
+        self.reboots += 1
 
     # ---- 便捷方法
     def proxy(self):

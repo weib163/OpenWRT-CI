@@ -546,7 +546,7 @@ class RunTests(unittest.TestCase):
         self.assertTrue(self.last_url.startswith("http://100.64.0.9:8080/v1/config?"))
         q = self.query()
         self.assertEqual((q["ver"], q["fw"], q["build"], q["agent"], q["board"], q["ts"], q["pw"], q["err"], q["px"]),
-                         ("", FW_OLD, BUILD_OLD, "1.4.2", BOARD, "1.90.6", "1.14.4", "", ""))
+                         ("", FW_OLD, BUILD_OLD, "1.4.3", BOARD, "1.90.6", "1.14.4", "", ""))
         self.assertEqual((q["ws"], q["wk"]), ("OWRT", "12345678"))
         self.assertEqual(self.h.restarts, 1)
         self.assertEqual(self.h.dnsmasq_restarts, 1)
@@ -1013,7 +1013,7 @@ class HealthTests(unittest.TestCase):
 
     def test_sync_reports_temperature(self):
         self.h.main("--now")
-        self.assertIn("&temp=73&hot=0'", self.fetches()[-1])
+        self.assertIn("&temp=73&hot=0&", self.fetches()[-1])
         self.assertEqual(self.h.files[self.h.M.REPORTED_FILE], "0")
 
     def test_overheat_is_reported_at_once_and_only_once(self):
@@ -1022,13 +1022,13 @@ class HealthTests(unittest.TestCase):
         self.set_temp(95)
         self.health()
         self.assertEqual(len(self.fetches()), n + 1)
-        self.assertIn("&temp=95&hot=1'", self.fetches()[-1])
+        self.assertIn("&temp=95&hot=1&", self.fetches()[-1])
         self.assertTrue(any("超过 90℃" in m for m in self.h.logs))
         self.health()  # 已经报过：不再同步
         self.assertEqual(len(self.fetches()), n + 1)
         self.set_temp(86)
         self.health()
-        self.assertIn("&temp=86&hot=0'", self.fetches()[-1])
+        self.assertIn("&temp=86&hot=0&", self.fetches()[-1])
         self.assertTrue(any("解除" in m for m in self.h.logs))
 
     def test_unreported_alarm_retries_next_minute(self):
@@ -1047,7 +1047,7 @@ class HealthTests(unittest.TestCase):
         self.h.set_uci("fleet", "main", "temp_alert", "75")
         self.set_temp(80)
         self.health()
-        self.assertIn("&hot=1'", self.fetches()[-1])
+        self.assertIn("&hot=1&", self.fetches()[-1])
         self.assertEqual(self.screen_conf()["temp_alert"], "75")  # 屏幕的闪烁告警也跟着改
         for bad in ("abc", "5", "500"):
             self.assertEqual(self.h.M.temp_threshold(self.h.lua.table_from({"temp_alert": bad})), 90)
