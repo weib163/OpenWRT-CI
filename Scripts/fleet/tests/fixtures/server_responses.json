@@ -10,6 +10,8 @@
       "hs.example.com",
       "198.51.100.7"
     ],
+    "domain_block": false,
+    "domain_block_domains": [],
     "expire_at": 1798761600,
     "global": false,
     "has_residential": true,
@@ -85,7 +87,7 @@
       "zone": "America/Los_Angeles"
     },
     "udp": true,
-    "version": "3f56f4334ceb347b"
+    "version": "8fcc1a8a7e2ea95f"
   },
   "active_global": {
     "auto": {
@@ -97,6 +99,8 @@
       "hs.example.com",
       "198.51.100.7"
     ],
+    "domain_block": false,
+    "domain_block_domains": [],
     "expire_at": 1798761600,
     "global": true,
     "has_residential": true,
@@ -172,7 +176,7 @@
       "zone": "America/Los_Angeles"
     },
     "udp": true,
-    "version": "430ab04bd8d739cd"
+    "version": "9726e7478710ea8a"
   },
   "active_half_hour_tz": {
     "auto": {
@@ -184,6 +188,8 @@
       "hs.example.com",
       "198.51.100.7"
     ],
+    "domain_block": false,
+    "domain_block_domains": [],
     "global": false,
     "has_residential": true,
     "nodes": [
@@ -229,7 +235,7 @@
       "zone": "America/St_Johns"
     },
     "udp": true,
-    "version": "5b4856eb3499d525"
+    "version": "090324fff44b739b"
   },
   "active_no_udp": {
     "auto": {
@@ -241,6 +247,8 @@
       "hs.example.com",
       "198.51.100.7"
     ],
+    "domain_block": false,
+    "domain_block_domains": [],
     "expire_at": 1798761600,
     "global": false,
     "has_residential": true,
@@ -316,7 +324,7 @@
       "zone": "America/Los_Angeles"
     },
     "udp": false,
-    "version": "8a59ab7266aa5d16"
+    "version": "51840a2a027d9823"
   },
   "active_plain": {
     "auto": {
@@ -328,6 +336,8 @@
       "hs.example.com",
       "198.51.100.7"
     ],
+    "domain_block": false,
+    "domain_block_domains": [],
     "global": false,
     "has_residential": true,
     "nodes": [
@@ -368,13 +378,15 @@
     "schema": 2,
     "status": "active",
     "udp": true,
-    "version": "55aa55654f6af0f7"
+    "version": "a29cd08884f0322c"
   },
   "disabled": {
     "direct": [
       "hs.example.com",
       "198.51.100.7"
     ],
+    "domain_block": false,
+    "domain_block_domains": [],
     "pay": {
       "contact": "客服微信 fleet-help，每天 9:00-22:00",
       "files": [
@@ -400,13 +412,15 @@
     "refresh_seconds": 600,
     "schema": 2,
     "status": "disabled",
-    "version": "ff105c2df9daba64"
+    "version": "8f0fe02b7b80d449"
   },
   "expired": {
     "direct": [
       "hs.example.com",
       "198.51.100.7"
     ],
+    "domain_block": false,
+    "domain_block_domains": [],
     "expire_at": 1798761600,
     "pay": {
       "contact": "客服微信 fleet-help，每天 9:00-22:00",
@@ -445,13 +459,15 @@
       "posix": "PST8PDT,M3.2.0,M11.1.0",
       "zone": "America/Los_Angeles"
     },
-    "version": "3d7bdcc93f1f7be7"
+    "version": "bbff72dcd4f53365"
   },
   "limited": {
     "direct": [
       "hs.example.com",
       "198.51.100.7"
     ],
+    "domain_block": false,
+    "domain_block_domains": [],
     "expire_at": 1798761600,
     "pay": {
       "contact": "客服微信 fleet-help，每天 9:00-22:00",
@@ -490,13 +506,15 @@
       "posix": "PST8PDT,M3.2.0,M11.1.0",
       "zone": "America/Los_Angeles"
     },
-    "version": "f59be567ff3d4c34"
+    "version": "f42b10084bc8f957"
   },
   "no_nodes": {
     "direct": [
       "hs.example.com",
       "198.51.100.7"
     ],
+    "domain_block": false,
+    "domain_block_domains": [],
     "expire_at": 1798761600,
     "pay": {
       "contact": "客服微信 fleet-help，每天 9:00-22:00",
@@ -535,7 +553,7 @@
       "posix": "PST8PDT,M3.2.0,M11.1.0",
       "zone": "America/Los_Angeles"
     },
-    "version": "c3ddce34f64c4567"
+    "version": "5d025a17a09cba53"
   },
   "noip": {
     "auto": {
@@ -547,6 +565,8 @@
       "hs.example.com",
       "198.51.100.7"
     ],
+    "domain_block": false,
+    "domain_block_domains": [],
     "expire_at": 1798761600,
     "global": false,
     "has_residential": false,
@@ -622,7 +642,7 @@
       "zone": "America/Los_Angeles"
     },
     "udp": true,
-    "version": "4d1ad78aa65de8da"
+    "version": "09f57f9e28a46b93"
   },
   "notice": {
     "auto": {
@@ -634,6 +654,8 @@
       "hs.example.com",
       "198.51.100.7"
     ],
+    "domain_block": false,
+    "domain_block_domains": [],
     "expire_at": 1798761600,
     "global": false,
     "has_residential": true,
@@ -710,7 +732,7 @@
       "zone": "America/Los_Angeles"
     },
     "udp": true,
-    "version": "756c723b6f3a9e5d"
+    "version": "47968a0db70399e7"
   },
   "ota": {
     "board": "jdcloud,re-cs-02",
@@ -731,6 +753,8 @@
       "hs.example.com",
       "198.51.100.7"
     ],
+    "domain_block": false,
+    "domain_block_domains": [],
     "pay": {
       "contact": "客服微信 fleet-help，每天 9:00-22:00",
       "files": [
@@ -763,7 +787,7 @@
       },
       "url": "https://kf.example.com/?d=4D5E6F"
     },
-    "version": "a0c61f0f20173c14"
+    "version": "0b4341be4aca5b2f"
   },
   "public_key": "Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw",
   "support_qr": "iVBORw0KGgprZi1xci1mb3ItNEQ1RTZGa2YtcXItZm9yLTRENUU2RmtmLXFyLWZvci00RDVFNkZrZi1xci1mb3ItNEQ1RTZG",
@@ -771,7 +795,7 @@
     "refresh_seconds": 600,
     "schema": 2,
     "status": "unchanged",
-    "version": "3f56f4334ceb347b"
+    "version": "8fcc1a8a7e2ea95f"
   },
   "vless_id": "3f2a9c1e-5b7d-4e8a-9c21-7d4e5f6a8b90"
 }
