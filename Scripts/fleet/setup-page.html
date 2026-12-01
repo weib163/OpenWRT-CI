@@ -47,9 +47,9 @@ label.radio{display:inline-flex;align-items:center;gap:4px;margin-right:14px}lab
 <div class="qrs" id="serviceqr"></div>
 </div>
 
-<div class="card" id="logincard"><h2>宽带设置、手动升级</h2>
-<div class="small muted">用这台路由器的 WiFi 密码登录（路由器屏幕上显示的那串）。</div>
-<input type="password" id="pw" autocomplete="current-password" placeholder="WiFi 密码">
+<div class="card" id="logincard"><h2>宽带设置、改 WiFi 和密码、手动升级</h2>
+<div class="small muted">用管理密码登录。没改过的话，管理密码就是出厂的 WiFi 密码；改过就用你改的那个。忘了请联系客服。</div>
+<input type="password" id="pw" autocomplete="current-password" placeholder="管理密码">
 <button id="loginbtn">登录</button><div class="msg" id="loginmsg"></div>
 </div>
 
@@ -65,6 +65,22 @@ label.radio{display:inline-flex;align-items:center;gap:4px;margin-right:14px}lab
 <input id="st-mask" placeholder="子网掩码，例如 255.255.255.0" inputmode="decimal">
 <input id="st-gw" placeholder="网关" inputmode="decimal"><input id="st-dns" placeholder="DNS（可以不填，多个用空格隔开）"></div>
 <button id="wansave">保存并重新连接</button><div class="msg" id="wanmsg"></div>
+</div>
+
+<div class="card hide" id="wificard"><h2>WiFi 名字和密码</h2>
+<div class="small muted">改完以后，所有连着这台 WiFi 的设备都会断开，要用新的名字和密码重新连。密码 8 到 63 位，用英文字母、数字和常见符号。</div>
+<label for="wf-ssid" class="small muted">WiFi 名字</label><input id="wf-ssid" maxlength="32" autocomplete="off">
+<label for="wf-key" class="small muted">新的 WiFi 密码</label><input id="wf-key" type="text" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false">
+<button id="wfsave">保存 WiFi 设置</button><div class="msg" id="wfmsg"></div>
+</div>
+
+<div class="card hide" id="passcard"><h2>管理密码</h2>
+<div class="note hide" id="passnote">现在用的还是出厂的管理密码，知道它的人都能进这个页面改设置。建议现在就改掉。</div>
+<div class="small muted">就是登录这个页面用的密码，和 WiFi 密码各管各的。改完在别的设备上要重新登录。</div>
+<label for="pw-old" class="small muted">现在的管理密码</label><input id="pw-old" type="password" autocomplete="current-password">
+<label for="pw-new" class="small muted">新的管理密码（8 到 63 位）</label><input id="pw-new" type="password" maxlength="63" autocomplete="new-password">
+<label for="pw-new2" class="small muted">再输一遍新的管理密码</label><input id="pw-new2" type="password" maxlength="63" autocomplete="new-password">
+<button id="pwsave">修改管理密码</button><div class="msg" id="pwmsg"></div>
 </div>
 
 <div class="card hide" id="upcard"><h2>手动升级</h2>
@@ -110,6 +126,7 @@ function renderStatus(s){
   if(s.ssid)box.append(row("WiFi 名字",s.ssid));
   box.append(row("固件版本",s.firmware||"-"));
   renderPay(s);
+  $("passnote").classList.toggle("hide",!s.default_pass);
   if(s.logged_in&&!$("wancard").dataset.on)showSettings();
   if(!s.logged_in&&token){setToken("");showLogin(true)}
 }
@@ -153,7 +170,7 @@ async function paid(ch,btn){
   if(r.ok)$("paymsg").textContent=r.body.repeated?"刚才已经通知过了，请耐心等一下。":"已通知客服。确认收款后 1 分钟内自动恢复，不用一直点。";
   else $("paymsg").textContent=r.body.error==="no_tailscale"?"路由器现在连不上服务器：先确认宽带能上网，或者直接联系客服并报设备码。":"通知没发出去，请稍后再试，或者直接联系客服。";
 }
-function showLogin(on){$("logincard").classList.toggle("hide",!on);for(const id of["wancard","upcard"]){$(id).classList.toggle("hide",on)}if(on)$("wancard").dataset.on=""}
+function showLogin(on){$("logincard").classList.toggle("hide",!on);for(const id of["wancard","wificard","passcard","upcard"]){$(id).classList.toggle("hide",on)}if(on)$("wancard").dataset.on=""}
 async function showSettings(){
   showLogin(false);$("wancard").dataset.on="1";
   const r=await api("wan");if(!r.ok)return;const w=r.body;
@@ -161,6 +178,7 @@ async function showSettings(){
   $("ppp-user").value=w.username||"";$("ppp-pass").value="";$("ppp-pass").placeholder=w.has_password?"宽带密码（不改就留空）":"宽带密码";
   $("st-ip").value=w.ipaddr||"";$("st-mask").value=w.netmask||"";$("st-gw").value=w.gateway||"";$("st-dns").value=(w.dns||[]).join(" ");
   protoChanged();
+  const f=await api("wifi");if(f.ok){$("wf-ssid").value=f.body.ssid||"";$("wf-key").value=""}
 }
 function proto(){const el=document.querySelector("input[name=proto]:checked");return el?el.value:""}
 function protoChanged(){$("f-pppoe").classList.toggle("hide",proto()!=="pppoe");$("f-static").classList.toggle("hide",proto()!=="static")}
@@ -169,7 +187,26 @@ $("loginbtn").onclick=async()=>{
   const r=await api("login",{json:{password:$("pw").value}});$("pw").value="";
   if(r.ok){setToken(r.body.token);$("loginmsg").textContent="";showSettings();return}
   $("loginmsg").className="msg bad";
-  $("loginmsg").textContent=r.body.error==="locked"?"输错太多次，"+Math.ceil((r.body.wait||600)/60)+" 分钟后再试":r.body.error==="no_password"?"这台路由器还没设置 WiFi 密码，请联系客服":"密码不对";
+  $("loginmsg").textContent=r.body.error==="locked"?"输错太多次，"+Math.ceil((r.body.wait||600)/60)+" 分钟后再试":r.body.error==="no_password"?"这台路由器还没设置密码，请联系客服":"密码不对";
+};
+$("wfsave").onclick=async()=>{
+  const ssid=$("wf-ssid").value.trim(),key=$("wf-key").value;const m=$("wfmsg");
+  if(!ssid){m.className="msg bad";m.textContent="WiFi 名字不能空着";return}
+  if(key.length<8){m.className="msg bad";m.textContent="WiFi 密码至少 8 位";return}
+  if(!confirm("WiFi 改成“"+ssid+"”，密码改成“"+key+"”？保存后所有设备都要用新的重新连。"))return;
+  $("wfsave").disabled=true;
+  const r=await api("wifi",{json:{ssid:ssid,key:key}});$("wfsave").disabled=false;
+  if(r.ok){m.className="msg ok";m.textContent="已保存。WiFi 正在重启，请用新的名字和密码重新连接。";$("wf-key").value=""}
+  else{m.className="msg bad";m.textContent=r.body.message||"没保存成功"}
+};
+$("pwsave").onclick=async()=>{
+  const o=$("pw-old").value,n=$("pw-new").value,n2=$("pw-new2").value;const m=$("pwmsg");
+  if(n.length<8){m.className="msg bad";m.textContent="新密码至少 8 位";return}
+  if(n!==n2){m.className="msg bad";m.textContent="两次输的新密码不一样";return}
+  $("pwsave").disabled=true;
+  const r=await api("password",{json:{old:o,new:n}});$("pwsave").disabled=false;
+  if(r.ok){m.className="msg ok";m.textContent="管理密码已修改，下次登录用新的。";$("pw-old").value=$("pw-new").value=$("pw-new2").value="";$("passnote").classList.add("hide")}
+  else{m.className="msg bad";m.textContent=r.body.message||"没改成"}
 };
 $("pw").onkeydown=e=>{if(e.key==="Enter")$("loginbtn").click()};
 $("wansave").onclick=async()=>{

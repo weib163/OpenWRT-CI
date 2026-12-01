@@ -3,7 +3,10 @@
 -- 家里设备打开 http://192.168.10.1 就是这个页面（完整后台 LuCI、SSH、网页终端只能经 Headscale 内网打开）：
 --   * 不用登录：看状态（宽带、海外网络、到期、时区）和客服二维码（扫码打开客服网站：续费、客服、售后、问题反馈）；
 --     服务器没开客服网站时直接显示收款码、联系方式和“我已付款”；
---   * 用 WiFi 密码登录：宽带设置（自动获取 / 宽带拨号 / 静态 IP）、手动升级固件（只认我们签过名的升级包）。
+--   * 用管理密码登录：宽带设置（自动获取 / 宽带拨号 / 静态 IP）、改 WiFi 名字和密码、改管理密码、
+--     手动升级固件（只认我们签过名的升级包）。
+--     管理密码（1.4.7）：出厂和 WiFi 初始密码是同一个（固件里的 /etc/fleet/wifi-default），客户登录后自己改；
+--     改过的只存加盐的 SHA-256（/etc/fleet/setup-pass），升级保留。固件没带初始密码时沿用老办法：用 WiFi 密码登录。
 --
 -- 安全：
 --   * 只认 IP 直写、单个词或 .lan 结尾的访问地址（防 DNS 重绑定）；
@@ -22,6 +25,7 @@ M.STATE_DIR = "/tmp/fleet-setup"
 M.SESSIONS = M.STATE_DIR .. "/sessions.json"
 M.FAILS = M.STATE_DIR .. "/fails.json"
 M.PAID_STAMP = M.STATE_DIR .. "/paid.stamp"
+M.PASS_FILE = "/etc/fleet/setup-pass"
 M.UPGRADE_DIR = "/tmp/fleet-manual"
 M.SESSION_IDLE = 1800
 M.MAX_SESSIONS = 8
@@ -102,6 +106,22 @@ function M.wifi_password()
 	return key
 end
 
+local function pass_hash(salt, password)
+	return agent.env.exec("printf '%s' " .. shell_quote(salt .. ":" .. password) .. " | sha256sum"):match("^(%x+)")
+end
+
+-- 客户改过的管理密码：返回 盐, 哈希；没改过返回 nil
+local function stored_pass()
+	local salt, hash = (agent.env.read(M.PASS_FILE) or ""):match("^(%x+):(%x+)%s*$")
+	if salt and #hash == 64 then return salt, hash end
+	return nil
+end
+
+-- 管理密码还是不是出厂的那个（页面据此提醒客户改）
+function M.pass_is_default()
+	return stored_pass() == nil and agent.wifi_default() ~= nil
+end
+
 local function same(a, b)
 	if type(a) ~= "string" or type(b) ~= "string" or #a ~= #b then return false end
 	local diff = 0
@@ -109,6 +129,31 @@ local function same(a, b)
 		if a:byte(i) ~= b:byte(i) then diff = diff + 1 end
 	end
 	return diff == 0
+end
+
+-- 这个密码对不对。第二个返回值 false 表示路由器上根本没有可用的密码（不算输错）
+function M.check_password(password)
+	local salt, hash = stored_pass()
+	local key = (not salt) and (agent.wifi_default() or M.wifi_password()) or nil
+	if not salt and not key then return false, false end
+	if type(password) ~= "string" or #password == 0 or #password > 64 then return false, true end
+	if salt then return same(pass_hash(salt, password) or "", hash), true end
+	return same(password, key), true
+end
+
+-- 改管理密码：要先报对现在的。返回 true 或 nil, 原因
+function M.set_password(old, new)
+	if not M.check_password(old) then return nil, "现在的密码不对" end
+	if not agent.wifi_key_ok(new) then
+		return nil, "新密码要 8 到 63 位，只能用英文字母、数字和常见符号，不能有空格和引号"
+	end
+	local salt = M.env.random_hex(8)
+	local hash = salt and pass_hash(salt, new)
+	if not hash or #hash ~= 64 then return nil, "没改成，再试一次" end
+	if not agent.env.write(M.PASS_FILE, salt .. ":" .. hash .. "\n") then return nil, "没改成，再试一次" end
+	agent.env.run("chmod 600 " .. M.PASS_FILE)
+	agent.env.log("客户在上网设置页改了管理密码")
+	return true
 end
 
 local function load_sessions()
@@ -123,9 +168,9 @@ function M.login(password)
 	local t = now()
 	local locked_until = tonumber(fails["until"]) or 0
 	if locked_until > t then return nil, "locked", locked_until - t end
-	local key = M.wifi_password()
-	if not key then return nil, "no_password" end
-	if not same(password, key) then
+	local ok, usable = M.check_password(password)
+	if not usable then return nil, "no_password" end
+	if not ok then
 		local count = (t - (tonumber(fails.since) or 0) < M.LOCK_SECONDS) and (tonumber(fails.count) or 0) + 1 or 1
 		local new = { count = count, since = (count == 1) and t or fails.since }
 		if count >= M.MAX_FAILS then new["until"] = t + M.LOCK_SECONDS end
@@ -385,6 +430,7 @@ function M.handle(req)
 		local info = agent.status_info()
 		info.wan_proto = agent.env.cursor():get("network", "wan", "proto") or ""
 		info.logged_in = authed
+		info.default_pass = M.pass_is_default()
 		return 200, info
 	end
 
@@ -421,6 +467,7 @@ function M.handle(req)
 		local info = agent.status_info()
 		info.wan_proto = agent.env.cursor():get("network", "wan", "proto") or ""
 		info.logged_in = authed
+		info.default_pass = M.pass_is_default()
 		return 200, info
 	end
 
@@ -444,6 +491,12 @@ function M.handle(req)
 	if req.method == "GET" and action == "wan" then
 		if not authed then return 401, { error = "login" } end
 		return 200, M.wan_view()
+	end
+
+	if req.method == "GET" and action == "wifi" then
+		if not authed then return 401, { error = "login" } end
+		-- 只给名字：密码不回显（客户自己知道；忘了就改一个新的）
+		return 200, { ssid = agent.wifi_info(agent.env.cursor()) or "" }
 	end
 
 	if not M.write_ok(req, "application/json") then return 403, { error = "csrf" } end
@@ -471,6 +524,16 @@ function M.handle(req)
 	elseif action == "wan" then
 		local ok, why = M.set_wan(body)
 		if not ok then return 400, { error = "wan", message = why } end
+		return 200, { ok = true }
+	elseif action == "wifi" then
+		local ok, why = agent.wifi_set(agent.env.cursor(), body.ssid, body.key)
+		if not ok then return 400, { error = "wifi", message = why } end
+		return 200, { ok = true }
+	elseif action == "password" then
+		local ok, why = M.set_password(body.old, body.new)
+		if not ok then return 400, { error = "password", message = why } end
+		-- 别的设备上登录着的都退出，只留现在这一个
+		agent.write_json(M.SESSIONS, { [token] = now() })
 		return 200, { ok = true }
 	elseif action == "flash" then
 		local ok, why = M.start_flash()

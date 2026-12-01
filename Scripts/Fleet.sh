@@ -13,7 +13,8 @@
 #   9. 代理：sing-box 由 fleet-proxy 服务运行（家里设备：国内直连，海外 → VPN 节点；服务器再把每个客户
 #      转到他自己的住宅 IP，住宅 IP 的账号密码不进路由器），国内名单（geosite-cn / geoip-cn）编译时打包；
 #      防火墙不许家里设备绕开代理直接上网（断网保护）
-#  10. WiFi：每台独立的名字（前缀-设备码）和密码；带了种子（GitHub Secret WIFI_SEED）时密码每台固定，恢复出厂不变
+#  10. WiFi：每台独立的名字（前缀-设备码）；密码出厂是统一的初始密码（WRT_WORD），客户在上网设置页自己改。
+#      没设 WRT_WORD 时按种子（GitHub Secret WIFI_SEED）给每台算不同的密码
 #  11. 升级时保留 fleet 的设置和上次的代理配置（升级后马上用上，不用等第一次同步）
 #  12. 上网设置页：家里打开 http://路由器地址 看状态、收款码、点“我已付款”，用 WiFi 密码登录后改宽带设置、
 #      手动升级（只认签过名的升级包）。完整后台（LuCI）、SSH、网页终端在家里打不开，只能经 Headscale 内网
@@ -162,6 +163,22 @@ uci commit firewall
 exit 0
 EOF
 
+# 统一的初始密码（1.4.7）：工作流里的 WRT_WORD。所有机器出厂的 WiFi 密码、上网设置页的初始管理密码都是它，
+# 客户登录上网设置页后自己改。不设 WRT_WORD 就回到老办法：按种子给每台算不同的 WiFi 密码。
+DEFAULT_KEY="$(printf '%s' "$WRT_WORD" | tr -d '\r\n')"
+if [ -n "$DEFAULT_KEY" ]; then
+	if [ "${#DEFAULT_KEY}" -lt 8 ] || [ "${#DEFAULT_KEY}" -gt 63 ] \
+		|| printf '%s' "$DEFAULT_KEY" | LC_ALL=C grep -q "[^A-Za-z0-9!#\$%&()*+,./:;<=>?@^_{|}~-]"; then
+		echo "::error::WRT_WORD（统一的初始密码）要 8 到 63 位，只能用英文字母、数字和常见符号，不能有空格和引号"
+		exit 1
+	fi
+	printf '%s\n' "$DEFAULT_KEY" > "$FILES_DIR/etc/fleet/wifi-default"
+	chmod 600 "$FILES_DIR/etc/fleet/wifi-default"
+	echo "统一的初始密码已写入固件（WiFi 和上网设置页共用，客户登录后自己改）。"
+else
+	echo "WRT_WORD 未设置：WiFi 密码按种子每台不同，上网设置页用 WiFi 密码登录。"
+fi
+
 # WiFi 名字和密码：刷机或恢复出厂后第一次开机设置（无线配置还没生成的话，fleet-agent --health 每分钟补）
 cat > "$FILES_DIR/etc/uci-defaults/93-fleet-wifi" <<'EOF'
 #!/bin/sh
@@ -179,6 +196,7 @@ cat > "$FILES_DIR/lib/upgrade/keep.d/fleet" <<'EOF'
 /etc/fleet/upgrade.json
 /etc/fleet/health-log.json
 /etc/fleet/outages.json
+/etc/fleet/setup-pass
 EOF
 
 # 第一次开机（刷机或升级后）：记下是不是保留设置升级上来的。fleet-agent 据此在开机 4 分钟后自检，结果报给服务器。

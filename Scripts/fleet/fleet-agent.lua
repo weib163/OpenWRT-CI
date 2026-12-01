@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.6"
+M.VERSION = "1.4.7"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -118,13 +118,34 @@ M.PROBE_HOSTS = {
 	["www.msftconnecttest.com"] = "msft",
 	["www.msftncsi.com"] = "msft-ncsi",
 	["detectportal.firefox.com"] = "firefox",
+	-- 国产安卓各家自己的探测地址（1.4.7），都是要 204
+	["connectivitycheck.android.com"] = "android",
+	["connectivitycheck.platform.hicloud.com"] = "android", -- 华为
+	["connectivitycheck.cbg-app.huawei.com"] = "android", -- 华为
+	["connectivitycheck.platform.hihonorcloud.com"] = "android", -- 荣耀
+	["connect.rom.miui.com"] = "android", -- 小米、红米
+	["conn1.oppomobile.com"] = "android", -- OPPO、一加、真我
+	["conn2.oppomobile.com"] = "android",
+	["wifi.vivo.com.cn"] = "android", -- vivo、iQOO
 }
--- 探测域名固定顺序（写 DNS 覆盖和测试时用）
+-- 第一种接法：域名直接解析到路由器（dnsmasq address=）。只给“只用明文 HTTP 探测”的系统用：
+-- 苹果（手机、平板、电脑同一个地址）、Windows、火狐。固定顺序（写 DNS 覆盖和测试时用）
 M.PROBE_DOMAINS = {
-	"captive.apple.com", "connectivitycheck.gstatic.com", "www.gstatic.com",
-	"clients3.google.com", "www.msftconnecttest.com", "www.msftncsi.com",
-	"detectportal.firefox.com",
+	"captive.apple.com", "www.msftconnecttest.com", "www.msftncsi.com", "detectportal.firefox.com",
 }
+-- 第二种接法：只截 80 端口（1.4.7）。安卓会同时用 HTTPS 探测同一个域名，www.gstatic.com 上还有很多网站要用的
+-- 文件，整个域名解析到路由器的话 HTTPS 那一路全断：手机一直显示“已连接但无法上网”、网页缺东西。
+-- 所以域名照常解析，dnsmasq 把解析出来的地址记进 nftables 的集合，防火墙只把去这些地址 80 端口的请求
+-- 转到上网设置页；443 照常出去。哪一环没生效，结果只是不弹窗，不影响上网。
+M.PROBE_NFT_DOMAINS = {
+	"connectivitycheck.gstatic.com", "www.gstatic.com", "clients3.google.com", "connectivitycheck.android.com",
+	"connectivitycheck.platform.hicloud.com", "connectivitycheck.cbg-app.huawei.com",
+	"connectivitycheck.platform.hihonorcloud.com", "connect.rom.miui.com",
+	"conn1.oppomobile.com", "conn2.oppomobile.com", "wifi.vivo.com.cn",
+}
+M.PROBE_NFT_TABLE = "fleet_probe"
+M.DNSMASQ_CONF = "/etc/dnsmasq.conf"
+M.PROBE_NFT_MARK = "# fleet-probe"
 
 -- 探测域名本来要的成功响应（手机只认这个）；不是探测域名返回 nil
 -- apple：200 + Success；android：204 空；msft：200 + Microsoft Connect Test；
@@ -775,10 +796,49 @@ function M.ensure_portal_dns(c, lan_ip)
 	return true
 end
 
+-- 安卓探测只截 80 端口：dnsmasq 把这些域名解析到的地址记进集合（/etc/dnsmasq.conf 里一行 nftset=），
+-- 自己建一张 nftables 表把去这些地址 80 端口的请求转到上网设置页（81 端口）。
+-- 表不在 fw4 里，防火墙重载不会清掉；优先级排在别的地址转换前面。返回 dnsmasq 要不要重启
+function M.ensure_probe_nft(lan_ip)
+	if not lan_ip or not M.is_ipv4(lan_ip) then return false end
+	local t = M.PROBE_NFT_TABLE
+	local want = "nftset=/" .. table.concat(M.PROBE_NFT_DOMAINS, "/") .. "/4#inet#" .. t .. "#hosts " .. M.PROBE_NFT_MARK
+	local conf = M.env.read(M.DNSMASQ_CONF) or ""
+	local kept, found = {}, false
+	for line in (conf .. "\n"):gmatch("(.-)\n") do
+		if line:find(M.PROBE_NFT_MARK, 1, true) then
+			if line == want and not found then kept[#kept + 1] = line end
+			found = found or line == want
+		else
+			kept[#kept + 1] = line
+		end
+	end
+	local dns_changed = false
+	if not found then
+		while #kept > 0 and kept[#kept] == "" do kept[#kept] = nil end
+		kept[#kept + 1] = want
+		dns_changed = M.env.write(M.DNSMASQ_CONF, table.concat(kept, "\n") .. "\n") and true or false
+	end
+	local rule = "dnat ip to " .. lan_ip .. ":81"
+	if not M.env.exec("nft list table inet " .. t .. " 2>/dev/null"):find(rule, 1, true) then
+		M.env.run("nft -f - >/dev/null 2>&1 <<'EOF'\n"
+			.. "add table inet " .. t .. "\n"
+			.. "add set inet " .. t .. " hosts { type ipv4_addr; flags timeout; timeout 6h; }\n"
+			.. "add chain inet " .. t .. " pre { type nat hook prerouting priority -190; policy accept; }\n"
+			.. "flush chain inet " .. t .. " pre\n"
+			.. "add rule inet " .. t .. " pre iifname \"br-lan\" ip daddr @hosts tcp dport 80 " .. rule .. "\n"
+			.. "EOF")
+	end
+	return dns_changed
+end
+
 -- ------------------------------------------------------------ WiFi
 -- 名字 = 前缀-设备码（屏幕上的 6 位编号）；密码 10 位，只用屏幕能显示、不容易看混的大写字母和数字。
 -- 固件带了种子（/etc/fleet/wifi-seed）时密码由种子 + MAC 算出：每台固定，恢复出厂还是同一个。
 M.SEED_FILE = "/etc/fleet/wifi-seed"
+-- 统一的初始密码（1.4.7）：固件带了 /etc/fleet/wifi-default 就所有机器出厂用它（上网设置页的初始登录密码也是它），
+-- 客户登录上网设置页后自己改。没带这个文件才按种子算每台不同的密码。
+M.WIFI_DEFAULT_FILE = "/etc/fleet/wifi-default"
 M.WIFI_CHARS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ" -- 32 个：不用 0 O 1 I
 
 -- br-lan 的 MAC，12 位小写；读不到返回 nil
@@ -812,6 +872,19 @@ function M.wifi_key(seed, mac)
 	return table.concat(key)
 end
 
+-- WiFi 密码能用的字符：8 到 63 位可见 ASCII（WPA 的规定），不要空格和引号（免得客户输不对、配置写坏）
+function M.wifi_key_ok(key)
+	return type(key) == "string" and #key >= 8 and #key <= 63 and key:match("^[%w%p]+$") ~= nil
+		and not key:find("['\"\\`]")
+end
+
+-- 固件带的统一初始密码；没带或格式不对返回 nil
+function M.wifi_default()
+	local k = (M.env.read(M.WIFI_DEFAULT_FILE) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if M.wifi_key_ok(k) then return k end
+	return nil
+end
+
 local function ap_ifaces(c)
 	local list = {}
 	c:foreach("wireless", "wifi-iface", function(s)
@@ -827,7 +900,8 @@ function M.wifi_apply(c)
 	local ifaces = ap_ifaces(c)
 	if not mac or #ifaces == 0 then return false end
 	local seed = M.wifi_seed()
-	local key = M.wifi_key(seed, mac)
+	local default = M.wifi_default()
+	local key = default or M.wifi_key(seed, mac)
 	if not key then return false end
 	local prefix = c:get("fleet", "main", "wifi_prefix")
 	if type(prefix) ~= "string" or not prefix:match("^[%w_%-]+$") or #prefix > 20 then prefix = "WiFi" end
@@ -840,9 +914,37 @@ function M.wifi_apply(c)
 		if not (enc:match("^psk") or enc:match("^sae")) then c:set("wireless", name, "encryption", "psk2") end
 	end
 	c:commit("wireless")
-	c:set("fleet", "main", "wifi", seed and "auto" or "random")
+	c:set("fleet", "main", "wifi", default and "default" or seed and "auto" or "random")
 	c:commit("fleet")
-	M.env.log("WiFi 已设置：" .. ssid .. (seed and "（密码按种子生成，恢复出厂不变）" or "（固件没有种子，密码随机）"))
+	M.env.log("WiFi 已设置：" .. ssid .. (default and "（统一的初始密码，客户在上网设置页自己改）"
+		or seed and "（密码按种子生成，恢复出厂不变）" or "（固件没有种子，密码随机）"))
+	M.env.wifi_reload()
+	return true
+end
+
+-- 客户在上网设置页改 WiFi 名字和密码（1.4.7）。返回 true 或 nil, 原因
+function M.wifi_set(c, ssid, key)
+	if type(ssid) ~= "string" or #ssid < 1 or #ssid > 32 or ssid:find("%c") or ssid:find("['\"\\`]")
+		or ssid:match("^%s") or ssid:match("%s$") then
+		return nil, "WiFi 名字要 1 到 32 个字节，不能有引号、反斜杠，开头结尾不能是空格"
+	end
+	if not M.wifi_key_ok(key) then
+		return nil, "WiFi 密码要 8 到 63 位，只能用英文字母、数字和常见符号，不能有空格和引号"
+	end
+	local ifaces = ap_ifaces(c)
+	if #ifaces == 0 then return nil, "无线还没准备好，过一分钟再试" end
+	for _, s in ipairs(ifaces) do
+		local name = s[".name"]
+		c:set("wireless", name, "ssid", ssid)
+		c:set("wireless", name, "key", key)
+		local enc = s.encryption or "none"
+		if not (enc:match("^psk") or enc:match("^sae")) then c:set("wireless", name, "encryption", "psk2") end
+	end
+	c:commit("wireless")
+	-- custom：客户自己改过，屏幕上不再显示密码，以后也不会被改回初始密码
+	c:set("fleet", "main", "wifi", "custom")
+	c:commit("fleet")
+	M.env.log("客户在上网设置页改了 WiFi 名字和密码：" .. ssid)
 	M.env.wifi_reload()
 	return true
 end
@@ -863,7 +965,7 @@ function M.wifi_init(c)
 	return M.wifi_apply(c)
 end
 
--- 现在的 WiFi 名字和密码（第一个 AP）：报给管理页、显示在屏幕上
+-- 现在的 WiFi 名字和密码（第一个 AP）：报给管理页
 function M.wifi_info(c)
 	local s = ap_ifaces(c)[1]
 	if not s then return nil, nil end
@@ -1169,8 +1271,8 @@ function M.screen_message(ctx)
 end
 
 -- 屏幕轮播的那一屏文字：编号 + WiFi 密码（密码里有屏幕显示不了的字符就只显示编号）
-function M.screen_text(id, key)
-	if key and #key <= 20 and key:match("^[A-Z0-9]+$") then return id .. " " .. key end
+-- 屏幕上只显示 6 位编号（1.4.7 起不再显示 WiFi 密码）
+function M.screen_text(id)
 	return id
 end
 
@@ -1224,16 +1326,16 @@ function M.screen_tick(c, ctx)
 
 	local changed = false
 	local id = M.screen_id(ctx.ts)
-	local want = id and M.screen_text(id, ctx.wifi_key)
+	local want = id and M.screen_text(id)
 	local text = g.custom_content
 	-- 只替换占位符或我们上次填的文字（fleet_id 记着它）；在后台改成别的文字就不再动它
 	if want and text ~= want and (text == M.SCREEN_PLACEHOLDER or (g.fleet_id and text == g.fleet_id)) then
 		c:set(M.SCREEN, "general", "custom_content", want)
 		c:set(M.SCREEN, "general", "fleet_id", want)
-		-- 编号后面加了 WiFi 密码，原来 4 秒的那一屏放长到 10 秒
+		-- 老版本编号后面带 WiFi 密码时把这一屏放长到了 10 秒：现在只有编号，改回 4 秒
 		c:foreach(M.SCREEN, "single_module", function(sec)
-			if sec.module == "banner" and sec.duration == "4" and #want > #id then
-				c:set(M.SCREEN, sec[".name"], "duration", "10")
+			if sec.module == "banner" and sec.duration == "10" and g.fleet_id and #g.fleet_id > #want then
+				c:set(M.SCREEN, sec[".name"], "duration", "4")
 			end
 		end)
 		changed = true
@@ -2526,13 +2628,14 @@ function M.health_run()
 			end
 		end
 	end
-	local _, wifi_key = M.wifi_info(c)
 	local lan_ip = c:get("network", "lan", "ipaddr")
 	if type(lan_ip) == "table" then lan_ip = lan_ip[1] end
 	if type(lan_ip) == "string" then lan_ip = lan_ip:match("^([%d%.]+)") end
 	M.ensure_setup_redirect(c, lan_ip)
 	-- 探测域名解析改了：dnsmasq 重启一次才生效
-	if M.ensure_portal_dns(c, lan_ip) then M.env.restart_dnsmasq() end
+	local dns_a = M.ensure_portal_dns(c, lan_ip)
+	local pok, dns_b = pcall(M.ensure_probe_nft, lan_ip)
+	if dns_a or (pok and dns_b) then M.env.restart_dnsmasq() end
 	-- 底部指示灯、管理通道自愈（出错不能影响屏幕）
 	if fleet_on then
 		local lok, lerr = pcall(function()
@@ -2549,7 +2652,7 @@ function M.health_run()
 	M.screen_tick(M.env.cursor(), {
 		ts = ts, ts_up = ts_up, wan_up = M.wan_up(), threshold = threshold,
 		status = state.status, notice = M.clean_notice(state.notice),
-		chain = state.chain, wifi_key = wifi_key, now = M.env.now(),
+		chain = state.chain, now = M.env.now(),
 		expire_at = tonumber(state.expire_at), tz_at = tonumber(state.tz_at), tz_label = state.tz_label,
 		lan_ip = lan_ip and M.is_ipv4(lan_ip) and lan_ip or nil,
 	})

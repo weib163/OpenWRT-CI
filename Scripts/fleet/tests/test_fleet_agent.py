@@ -546,7 +546,7 @@ class RunTests(unittest.TestCase):
         self.assertTrue(self.last_url.startswith("http://100.64.0.9:8080/v1/config?"))
         q = self.query()
         self.assertEqual((q["ver"], q["fw"], q["build"], q["agent"], q["board"], q["ts"], q["pw"], q["err"], q["px"]),
-                         ("", FW_OLD, BUILD_OLD, "1.4.6", BOARD, "1.90.6", "1.14.4", "", ""))
+                         ("", FW_OLD, BUILD_OLD, "1.4.7", BOARD, "1.90.6", "1.14.4", "", ""))
         self.assertEqual((q["ws"], q["wk"]), ("OWRT", "12345678"))
         self.assertEqual(self.h.restarts, 1)
         self.assertEqual(self.h.dnsmasq_restarts, 1)
@@ -1071,35 +1071,39 @@ class HealthTests(unittest.TestCase):
         self.set_temp(99)
         self.health()
         self.assertEqual(self.fetches(), [])
-        self.assertEqual(self.screen_conf()["custom_content"], "4D5E6F 12345678")
+        self.assertEqual(self.screen_conf()["custom_content"], "4D5E6F")
 
     def test_screen_id_from_device_name(self):
         self.health()
         conf = self.screen_conf()
-        # 编号后面跟 WiFi 密码
-        self.assertEqual((conf["custom_content"], conf["fleet_id"]), ("4D5E6F 12345678", "4D5E6F 12345678"))
+        # 只显示 6 位编号，不带 WiFi 密码（1.4.7）
+        self.assertEqual((conf["custom_content"], conf["fleet_id"]), ("4D5E6F", "4D5E6F"))
         self.assertEqual(self.h.screen_restarts, 1)
         banner = [x for x in self.h.uci("athena_led") if x.get("module") == "banner"][0]
-        self.assertEqual(banner["duration"], "10")
+        self.assertEqual(banner["duration"], "4")
         self.health()
         self.assertEqual(self.h.screen_restarts, 1)
 
-    def test_screen_follows_wifi_password(self):
-        self.h.set_uci("athena_led", "general", "custom_content", "4D5E6F")  # 1.2.0 写的只有编号
-        self.h.set_uci("athena_led", "general", "fleet_id", "4D5E6F")
+    def test_screen_drops_wifi_password_written_by_old_firmware(self):
+        # 老版本在编号后面带了 WiFi 密码、那一屏放长到 10 秒：升级后只留编号，改回 4 秒
+        self.h.set_uci("athena_led", "general", "custom_content", "4D5E6F K7MH3X9QPW")
+        self.h.set_uci("athena_led", "general", "fleet_id", "4D5E6F K7MH3X9QPW")
+        banner = [x for x in self.h.uci("athena_led") if x.get("module") == "banner"][0]
+        self.h.set_uci("athena_led", banner[".name"], "duration", "10")
         self.h.set_uci("wireless", "default_radio0", "key", "K7MH3X9QPW")
         self.health()
-        self.assertEqual(self.screen_conf()["custom_content"], "4D5E6F K7MH3X9QPW")
-        # 客户把密码改成了带小写的：屏幕显示不了小写，只显示编号
-        self.h.set_uci("wireless", "default_radio0", "key", "my-home-wifi")
+        conf = self.screen_conf()
+        self.assertEqual((conf["custom_content"], conf["fleet_id"]), ("4D5E6F", "4D5E6F"))
+        banner = [x for x in self.h.uci("athena_led") if x.get("module") == "banner"][0]
+        self.assertEqual(banner["duration"], "4")
         self.health()
-        self.assertEqual(self.screen_conf()["custom_content"], "4D5E6F")
+        self.assertEqual(self.h.screen_restarts, 1)
 
     def test_screen_id_falls_back_to_lan_mac(self):
         self.h.exec_map["tailscale status --json"] = json.dumps({"BackendState": "Running", "Self": {"HostName": "OpenWrt"}})
         self.h.files["/sys/class/net/br-lan/address"] = "1C:2A:B3:00:00:0A\n"
         self.health()
-        self.assertEqual(self.screen_conf()["custom_content"], "00000A 12345678")
+        self.assertEqual(self.screen_conf()["custom_content"], "00000A")
 
     def test_screen_text_set_by_admin_is_kept(self):
         self.h.set_uci("athena_led", "general", "custom_content", "HELLO")
