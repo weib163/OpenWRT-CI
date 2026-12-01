@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.5"
+M.VERSION = "1.4.6"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"

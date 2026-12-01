@@ -8,6 +8,11 @@ CONFIG_PACKAGE_curl=y
 # CONFIG_PACKAGE_luci-app-passwall2 is not set
 # CONFIG_PACKAGE_luci-app-passwall is not set
 # CONFIG_PACKAGE_xray-core is not set
+#fleet-agent 和上网设置页是 Lua 写的：读写路由器设置要用 libuci-lua（uci.so），读写 JSON 要用 luci-lib-jsonc。
+#以前是 PassWall 2 顺带装进来的，换成 sing-box 以后要自己点名，不然管理程序一启动就出错
+CONFIG_PACKAGE_lua=y
+CONFIG_PACKAGE_libuci-lua=y
+CONFIG_PACKAGE_luci-lib-jsonc=y
 #远程管理：Tailscale + ttyd 网页终端
 CONFIG_PACKAGE_tailscale=y
 CONFIG_PACKAGE_luci-app-tailscale-community=y

@@ -235,6 +235,10 @@ jobs:
             exit 1
           fi
           grep -q '^CONFIG_PACKAGE_sing-box=y' .config || { echo "::error::.config 里没有 sing-box"; exit 1; }
+          # 管理程序（fleet-agent、上网设置页）是 Lua 写的：少了这几样它一启动就出错，路由器刷完就是断网的
+          for pkg in lua libuci-lua luci-lib-jsonc; do
+            grep -q "^CONFIG_PACKAGE_$pkg=y" .config || { echo "::error::.config 里没有 $pkg，fleet-agent 跑不起来"; exit 1; }
+          done
           # 不要 UPnP：家里设备会借它在路由器上开端口，绕开代理直接收外网连接（暴露真实 IP）
           if grep -qE '^CONFIG_PACKAGE_(miniupnpd|miniupnpd-nftables|miniupnpd-iptables|luci-app-upnp)=y' .config; then
             echo "::error::.config 里还有 UPnP（miniupnpd / luci-app-upnp），在 Config/PRIVATE.txt 里关掉"
