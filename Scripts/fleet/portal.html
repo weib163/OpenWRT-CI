@@ -6,36 +6,91 @@
 <meta name="referrer" content="no-referrer">
 <title>上网状态检查</title>
 <style>
-:root{--line:#e5e7eb;--muted:#6b7280;--ok:#16a34a;--warn:#d97706;--bad:#dc2626;--acc:#2563eb;--card:#fff;--bg:#f9fafb;--fg:#111827}
+:root{
+  --line:#e5e7eb; --muted:#6b7280;
+  --ok:#16a34a; --ok-bg:#dcfce7; --ok-border:#86efac; --ok-dark:#14532d;
+  --warn:#d97706; --warn-bg:#fef3c7; --warn-border:#fcd34d; --warn-dark:#78350f;
+  --bad:#dc2626; --bad-bg:#fee2e2; --bad-border:#fca5a5; --bad-dark:#7f1d1d;
+  --acc:#2563eb; --acc-bg:#dbeafe;
+  --card:#fff; --bg:#f3f4f6; --fg:#111827;
+}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif}
-.wrap{max-width:560px;margin:0 auto;padding:16px 14px 40px}
-h1{font-size:20px;margin:4px 0 2px}
-.sub{color:var(--muted);font-size:14px;margin:0 0 12px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:12px 0}
-.card h2{font-size:16px;margin:0 0 8px}
-.row{display:flex;gap:10px;justify-content:space-between;align-items:flex-start;padding:9px 0;border-top:1px solid var(--line)}
+.wrap{max-width:600px;margin:0 auto;padding:16px 14px 40px}
+h1{font-size:22px;margin:6px 0 2px;letter-spacing:.5px}
+.sub{color:var(--muted);font-size:14px;margin:0 0 4px}
+
+/* ---- 顶部总评横幅 ---- */
+.verdict-banner{display:flex;gap:14px;align-items:center;border-radius:16px;padding:18px 20px;margin:14px 0 12px;border:2px solid transparent;box-shadow:0 1px 4px rgba(0,0,0,.06)}
+.verdict-banner.ok{background:var(--ok-bg);border-color:var(--ok-border)}
+.verdict-banner.fail{background:var(--bad-bg);border-color:var(--bad-border)}
+.verdict-banner.warn{background:var(--warn-bg);border-color:var(--warn-border)}
+.verdict-banner.unknown{background:#fff;border-color:var(--line)}
+.verdict-icon{flex:none;width:52px;height:52px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:800;color:#fff;line-height:1}
+.verdict-banner.ok .verdict-icon{background:var(--ok)}
+.verdict-banner.fail .verdict-icon{background:var(--bad)}
+.verdict-banner.warn .verdict-icon{background:var(--warn)}
+.verdict-banner.unknown .verdict-icon{background:var(--muted)}
+.verdict-title{font-size:21px;font-weight:800;line-height:1.3}
+.verdict-banner.ok .verdict-title{color:var(--ok-dark)}
+.verdict-banner.fail .verdict-title{color:var(--bad-dark)}
+.verdict-banner.warn .verdict-title{color:var(--warn-dark)}
+.verdict-banner.unknown .verdict-title{color:var(--muted)}
+.verdict-sub{font-size:14px;color:var(--muted);margin-top:3px;line-height:1.5}
+
+/* ---- 统计条 ---- */
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:0 0 4px}
+.stat{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 6px;text-align:center;box-shadow:0 1px 3px rgba(0,0,0,.04)}
+.stat-num{display:block;font-size:24px;font-weight:800;line-height:1.2}
+.stat-label{font-size:12px;color:var(--muted)}
+.stat.ok .stat-num{color:var(--ok)}
+.stat.fail .stat-num{color:var(--bad)}
+.stat.warn .stat-num{color:var(--warn)}
+.stat.unknown .stat-num{color:var(--muted)}
+
+/* ---- 卡片 ---- */
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin:12px 0;box-shadow:0 1px 3px rgba(0,0,0,.04)}
+.card h2{font-size:16px;margin:0 0 6px}
+.card.sec-ok{border-left:5px solid var(--ok)}
+.card.sec-fail{border-left:5px solid var(--bad)}
+.card.sec-warn{border-left:5px solid var(--warn)}
+
+/* ---- 问题区（单独置顶） ---- */
+.issues-card{border:2px solid var(--bad-border);background:#fef2f2}
+.issues-card h2{color:var(--bad);font-size:17px}
+.warns-card{border:2px solid var(--warn-border);background:#fffbeb}
+.warns-card h2{color:var(--warn);font-size:17px}
+.issues-list{margin:4px 0 0;padding:0;list-style:none}
+.issues-list li{padding:11px 0;border-top:1px solid rgba(220,38,38,.18)}
+.warns-card .issues-list li{border-top-color:rgba(217,119,6,.25)}
+.issues-list li:first-child{border-top:0}
+.issue-name{font-weight:700;font-size:15px}
+.issues-card .issue-name{color:var(--bad-dark)}
+.warns-card .issue-name{color:var(--warn-dark)}
+.issue-val{font-size:14px;color:var(--muted);word-break:break-all;margin-top:1px}
+.issue-hint{font-size:14px;margin-top:4px;line-height:1.5}
+.issues-card .issue-hint{color:var(--bad)}
+.warns-card .issue-hint{color:var(--warn)}
+
+/* ---- 检测行 ---- */
+.row{display:flex;gap:10px;justify-content:space-between;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}
 .row:first-of-type{border-top:0}
 .row .nm{font-weight:600}
 .row .val{color:var(--muted);font-size:14px;word-break:break-all}
 .row .hint{color:var(--bad);font-size:14px}
 .row .note{color:var(--muted);font-size:13px}
-.pill{flex:none;font-size:13px;font-weight:600;padding:2px 9px;border-radius:999px;white-space:nowrap}
+.pill{flex:none;font-size:13px;font-weight:700;padding:3px 10px;border-radius:999px;white-space:nowrap}
 .pill.ok{color:var(--ok);background:#dcfce7}
 .pill.fail{color:var(--bad);background:#fee2e2}
 .pill.unknown{color:var(--muted);background:#f3f4f6}
 .pill.warn{color:var(--warn);background:#fef3c7}
 .pill.info{color:var(--muted);background:#f3f4f6}
 .pill.run{color:var(--acc);background:#dbeafe}
-.verdict{font-size:18px;font-weight:700}
-.verdict.ok{color:var(--ok)}
-.verdict.fail{color:var(--bad)}
-.verdict.unknown{color:var(--muted)}
 .failist{margin:8px 0 0;padding-left:18px}
 .failist li{margin:4px 0}
 .btns{display:flex;flex-direction:column;gap:10px;margin-top:14px}
-button,a.btn{display:block;width:100%;text-align:center;padding:12px;border-radius:10px;border:1px solid var(--line);background:#fff;color:var(--fg);font-size:16px;cursor:pointer;text-decoration:none}
-button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+button,a.btn{display:block;width:100%;text-align:center;padding:13px;border-radius:12px;border:1px solid var(--line);background:#fff;color:var(--fg);font-size:16px;cursor:pointer;text-decoration:none}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:700}
 button:disabled{opacity:.5;cursor:default}
 .done-msg{color:var(--ok);font-weight:600;text-align:center;margin-top:10px}
 .err{color:var(--bad)}
@@ -47,17 +102,37 @@ button:disabled{opacity:.5;cursor:default}
 <h1>上网状态检查</h1>
 <p class="sub">每天一次：连上路由器后检查出口、地区和泄漏情况。只提醒，不拦网——点“完成”就可以上网。</p>
 
-<div class="card">
-<div class="verdict unknown" id="verdict">正在检测…</div>
-<ul class="failist" id="failist"></ul>
+<div class="verdict-banner unknown" id="verdict-banner">
+<div class="verdict-icon" id="verdict-icon">…</div>
+<div>
+<div class="verdict-title" id="verdict">正在检测…</div>
+<div class="verdict-sub" id="verdict-sub">正在检查出口、地区和泄漏情况，请稍等</div>
+</div>
 </div>
 
-<div class="card"><h2>① 出口与一致性</h2><div id="sec-exit"></div></div>
-<div class="card"><h2>② 地区一致性</h2><div id="sec-region"></div></div>
-<div class="card"><h2>③ 泄漏</h2><div id="sec-leak"></div></div>
-<div class="card"><h2>④ 指纹展示（只展示，不阻断）</h2><div id="sec-fp"></div></div>
-<div class="card"><h2>⑤ 请求头与代理痕迹</h2><div id="sec-headers"></div></div>
-<div class="card"><h2>⑥ 路由器侧状态</h2><div id="sec-router"></div></div>
+<div class="stats" id="stats">
+<div class="stat ok"><span class="stat-num" id="stat-ok">–</span><span class="stat-label">通过</span></div>
+<div class="stat fail"><span class="stat-num" id="stat-fail">–</span><span class="stat-label">失败</span></div>
+<div class="stat warn"><span class="stat-num" id="stat-warn">–</span><span class="stat-label">提醒</span></div>
+<div class="stat unknown"><span class="stat-num" id="stat-unknown">–</span><span class="stat-label">测不出来</span></div>
+</div>
+
+<div class="card issues-card" id="issues-card" style="display:none">
+<h2>需要处理的问题</h2>
+<ul class="issues-list" id="failist"></ul>
+</div>
+
+<div class="card warns-card" id="warns-card" style="display:none">
+<h2>提醒事项</h2>
+<ul class="issues-list" id="warnlist"></ul>
+</div>
+
+<div class="card" id="card-exit"><h2>① 出口与一致性</h2><div id="sec-exit"></div></div>
+<div class="card" id="card-region"><h2>② 地区一致性</h2><div id="sec-region"></div></div>
+<div class="card" id="card-leak"><h2>③ 泄漏</h2><div id="sec-leak"></div></div>
+<div class="card" id="card-fp"><h2>④ 指纹展示（只展示，不阻断）</h2><div id="sec-fp"></div></div>
+<div class="card" id="card-headers"><h2>⑤ 请求头与代理痕迹</h2><div id="sec-headers"></div></div>
+<div class="card" id="card-router"><h2>⑥ 路由器侧状态</h2><div id="sec-router"></div></div>
 
 <div class="btns">
 <a class="btn" href="https://ip.net.coffee/claude/" target="_blank" rel="noreferrer">去看完整评分（外部检测页）</a>
@@ -375,24 +450,93 @@ function safeRun(c) {
 }
 function updateVerdict() {
   var fails = CHECKS.filter(function(c) { return RESULTS[c.id] && RESULTS[c.id].st === "fail"; });
+  var warns = CHECKS.filter(function(c) { return RESULTS[c.id] && RESULTS[c.id].st === "warn"; });
   var oks = CHECKS.filter(function(c) { return RESULTS[c.id] && RESULTS[c.id].st === "ok"; });
-  var v = $("verdict"), fl = $("failist");
+  var unknowns = CHECKS.filter(function(c) { return RESULTS[c.id] && RESULTS[c.id].st === "unknown"; });
+  var done = CHECKS.filter(function(c) { return RESULTS[c.id]; }).length;
+  var banner = $("verdict-banner"), icon = $("verdict-icon"), v = $("verdict"), sub = $("verdict-sub");
+  var fc = $("issues-card"), fl = $("failist"), wc = $("warns-card"), wl = $("warnlist");
+  // 统计
+  $("stat-ok").textContent = oks.length;
+  $("stat-fail").textContent = fails.length;
+  $("stat-warn").textContent = warns.length;
+  $("stat-unknown").textContent = unknowns.length;
+  // 问题区：只列失败项
   fl.innerHTML = "";
   if (fails.length) {
-    v.className = "verdict fail";
-    v.textContent = "有 " + fails.length + " 项失败";
+    fc.style.display = "";
     fails.forEach(function(c) {
+      var r = RESULTS[c.id];
       var li = document.createElement("li");
-      li.innerHTML = "<b>" + esc(c.name) + "</b>：" + esc(RESULTS[c.id].hint || RESULTS[c.id].val || "");
+      li.innerHTML = '<div class="issue-name">' + esc(c.name) + '</div>'
+        + '<div class="issue-val">' + esc(r.val || "") + '</div>'
+        + (r.hint ? '<div class="issue-hint">改法：' + esc(r.hint) + '</div>' : "");
       fl.appendChild(li);
     });
-  } else if (oks.length) {
-    v.className = "verdict ok";
-    v.textContent = "通过";
   } else {
-    v.className = "verdict unknown";
-    v.textContent = "检测未完成（网络不通或外部服务没响应）";
+    fc.style.display = "none";
   }
+  // 提醒区：只列提醒项
+  wl.innerHTML = "";
+  if (warns.length) {
+    wc.style.display = "";
+    warns.forEach(function(c) {
+      var r = RESULTS[c.id];
+      var li = document.createElement("li");
+      li.innerHTML = '<div class="issue-name">' + esc(c.name) + '</div>'
+        + '<div class="issue-val">' + esc(r.val || "") + '</div>'
+        + (r.hint ? '<div class="issue-hint">改法：' + esc(r.hint) + '</div>' : "");
+      wl.appendChild(li);
+    });
+  } else {
+    wc.style.display = "none";
+  }
+  // 总评横幅
+  if (fails.length) {
+    banner.className = "verdict-banner fail";
+    icon.textContent = "✕";
+    v.textContent = "发现 " + fails.length + " 个问题";
+    sub.textContent = "先看上面红框里的问题，按里面的改法处理；改完点“重新检测”。";
+  } else if (done && oks.length === CHECKS.length) {
+    banner.className = "verdict-banner ok";
+    icon.textContent = "✓";
+    v.textContent = "全部通过";
+    sub.textContent = "出口、地区、泄漏都正常，可以点“完成”继续上网。";
+  } else if (warns.length && done === CHECKS.length) {
+    banner.className = "verdict-banner warn";
+    icon.textContent = "!";
+    v.textContent = "基本正常，有 " + warns.length + " 项提醒";
+    sub.textContent = "没有失败项；提醒事项在下面黄框里，看一眼就行。";
+  } else if (done === CHECKS.length) {
+    banner.className = "verdict-banner ok";
+    icon.textContent = "✓";
+    v.textContent = "没有失败项";
+    sub.textContent = "有几项测不出来（网络不通或外部服务没响应），其余都通过了。";
+  } else if (done) {
+    banner.className = "verdict-banner unknown";
+    icon.textContent = "…";
+    v.textContent = "正在检测…";
+    sub.textContent = "已完成 " + done + " / " + CHECKS.length + " 项";
+  } else {
+    banner.className = "verdict-banner unknown";
+    icon.textContent = "…";
+    v.textContent = "正在检测…";
+    sub.textContent = "正在检查出口、地区和泄漏情况，请稍等";
+  }
+  // 各区左框颜色：取该区最严重的检测结果
+  var secWorst = {};
+  CHECKS.forEach(function(c) {
+    var st = RESULTS[c.id] && RESULTS[c.id].st;
+    if (!st) return;
+    var rank = { fail: 3, warn: 2, unknown: 1, ok: 0, info: 0, run: 0 }[st] || 0;
+    if (!secWorst[c.sec] || rank > secWorst[c.sec].rank) secWorst[c.sec] = { st: st, rank: rank };
+  });
+  ["exit", "region", "leak", "fp", "headers", "router"].forEach(function(s) {
+    var card = $("card-" + s);
+    if (!card) return;
+    var w = secWorst["sec-" + s];
+    card.className = "card" + (w && w.st === "fail" ? " sec-fail" : w && w.st === "warn" ? " sec-warn" : w ? " sec-ok" : "");
+  });
 }
 
 // ---------- 跑检测 ----------
@@ -402,9 +546,14 @@ function runAll() {
     var row = $("row-" + c.id);
     if (row) { row.querySelector(".pill").className = "pill run"; row.querySelector(".pill").textContent = "检测中"; }
   });
-  $("verdict").className = "verdict unknown";
+  $("verdict-banner").className = "verdict-banner unknown";
+  $("verdict-icon").textContent = "…";
   $("verdict").textContent = "正在检测…";
+  $("verdict-sub").textContent = "正在检查出口、地区和泄漏情况，请稍等";
   $("failist").innerHTML = "";
+  $("warnlist").innerHTML = "";
+  $("issues-card").style.display = "none";
+  $("warns-card").style.display = "none";
   return fetch("/cgi-bin/api?a=portal-status", { cache: "no-store" })
     .then(function(r) { return r.json(); })
     .then(function(s) { R = s || {}; })
