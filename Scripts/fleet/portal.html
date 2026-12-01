@@ -497,21 +497,23 @@ function updateVerdict() {
     icon.textContent = "✕";
     v.textContent = "发现 " + fails.length + " 个问题";
     sub.textContent = "先看上面红框里的问题，按里面的改法处理；改完点“重新检测”。";
-  } else if (done && oks.length === CHECKS.length) {
-    banner.className = "verdict-banner ok";
-    icon.textContent = "✓";
-    v.textContent = "全部通过";
-    sub.textContent = "出口、地区、泄漏都正常，可以点“完成”继续上网。";
-  } else if (warns.length && done === CHECKS.length) {
-    banner.className = "verdict-banner warn";
-    icon.textContent = "!";
-    v.textContent = "基本正常，有 " + warns.length + " 项提醒";
-    sub.textContent = "没有失败项；提醒事项在下面黄框里，看一眼就行。";
   } else if (done === CHECKS.length) {
-    banner.className = "verdict-banner ok";
-    icon.textContent = "✓";
-    v.textContent = "没有失败项";
-    sub.textContent = "有几项测不出来（网络不通或外部服务没响应），其余都通过了。";
+    if (warns.length) {
+      banner.className = "verdict-banner warn";
+      icon.textContent = "!";
+      v.textContent = "基本正常，有 " + warns.length + " 项提醒";
+      sub.textContent = "没有失败项；提醒事项在下面黄框里，看一眼就行。";
+    } else if (unknowns.length) {
+      banner.className = "verdict-banner ok";
+      icon.textContent = "✓";
+      v.textContent = "没有失败项";
+      sub.textContent = "有几项测不出来（网络不通或外部服务没响应），其余都通过了。";
+    } else {
+      banner.className = "verdict-banner ok";
+      icon.textContent = "✓";
+      v.textContent = "全部通过";
+      sub.textContent = "出口、地区、泄漏都正常，可以点“完成”继续上网。";
+    }
   } else if (done) {
     banner.className = "verdict-banner unknown";
     icon.textContent = "…";
