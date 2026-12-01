@@ -119,6 +119,9 @@ mkdir -p "$(dirname "$SING_BOX_PATCH_DST")"
 cp -f "$SING_BOX_PATCH_SRC" "$SING_BOX_PATCH_DST" || exit 1
 echo "sing-box 补丁已换成 1.14.4 版"
 
+# 网页终端 ttyd：软件源的 ttyd 一启动就退出，加上游的修复（说明见 Scripts/Ttyd.sh）
+bash "$GITHUB_WORKSPACE/Scripts/Ttyd.sh" || exit 1
+
 UPDATE_PACKAGE "diskman" "sbwml/luci-app-diskman" "main"
 UPDATE_PACKAGE "mosdns" "sbwml/luci-app-mosdns" "v5" "" "v2dat"
 UPDATE_PACKAGE "openlist2" "sbwml/luci-app-openlist2" "main"

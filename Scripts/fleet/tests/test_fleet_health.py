@@ -331,6 +331,27 @@ class SelfCheckTests(Base):
         u = self.json_file("/etc/fleet/upgrade.json")
         self.assertEqual((u["chk"], u["prev"]), ("screen", "old"))  # 屏幕开着却没在运行
 
+    def test_terminal_must_be_running_after_upgrade(self):
+        # 固件带了网页终端却没在运行（2026-11 软件源的 ttyd 一启动就退出）：算自检不过
+        self.upgraded(self.before)  # 老固件记的状态里没有 tty
+        self.h.files["/proc/uptime"] = "250.00 1.00\n"
+        self.h.exec_map["[ -x /usr/bin/ttyd ]"] = "ok\n"
+        for _ in range(5):
+            self.health()
+        self.assertEqual(self.json_file("/etc/fleet/upgrade.json")["chk"], "tty")
+
+    def test_terminal_running_or_already_broken_passes(self):
+        self.h.files["/proc/uptime"] = "250.00 1.00\n"
+        self.h.exec_map["[ -x /usr/bin/ttyd ]"] = "ok\n"
+        self.upgraded(dict(self.before, tty=False))  # 升级前就是坏的：不算这次升级的问题
+        self.health()
+        self.assertEqual(self.json_file("/etc/fleet/upgrade.json")["chk"], "ok")
+        self.h.exec_map["pidof ttyd"] = "ok\n"
+        self.upgraded(dict(self.before, tty=True))
+        self.health()
+        self.assertEqual(self.json_file("/etc/fleet/upgrade.json")["chk"], "ok")
+        self.assertIs(self.h.to_py(self.h.M.snapshot(self.h.to_lua({})))["tty"], True)  # 下次升级前会记下来
+
     def test_fresh_flash_and_same_build_are_skipped(self):
         self.h.files["/proc/uptime"] = "250.00 1.00\n"
         self.h.files["/etc/fleet/upgrade.json"] = json.dumps({"build": NEW, "fresh": True})

@@ -1655,6 +1655,8 @@ function M.snapshot(state)
 		:match("ok") ~= nil
 	s.screen = running("athena_led")
 	s.setup = running("uhttpd")
+	-- 网页终端：固件里没带就不记（nil），带了记在不在运行
+	if M.env.exec("[ -x /usr/bin/ttyd ] && echo ok"):match("ok") then s.tty = running("ttyd") end
 	return s
 end
 
@@ -1679,6 +1681,8 @@ function M.self_check(before, ctx)
 	local screen_on = M.env.cursor():get("athena_led", "general", "enabled") == "1"
 	if (before.screen == true or (before.screen == nil and screen_on)) and not now.screen then fail("screen") end
 	if before.setup ~= false and not now.setup then fail("setup") end
+	-- 网页终端：升级前不是坏的，现在就要在运行（2026-11 软件源的 ttyd 一启动就退出，远程进不去）
+	if before.tty ~= false and now.tty == false then fail("tty") end
 	-- 海外链路：升级前是通的（没有记录：开通了、上一轮查着是通的），经 VPN 查一次出口
 	local chain = before.chain == "ok" or (before.chain == nil and state.status == "active" and state.chain == "ok")
 	if chain and now.wan and not M.probe() then fail("chain") end
