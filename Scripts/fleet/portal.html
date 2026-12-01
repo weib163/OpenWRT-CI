@@ -6,115 +6,165 @@
 <meta name="referrer" content="no-referrer">
 <title>上网状态检查</title>
 <style>
+/* 上网状态检查页（弹窗）。风格和路由器后台、管理页一致：浅灰底、浅色卡片、细边框、黄绿色只用在主要按钮上；
+   颜色只表示结果：青绿通过、琥珀提醒、红色失败。手机一列，电脑两列。不从外面加载任何东西。
+   版式参考了开源的 IP 检测工具 MyIP（github.com/jason5ng32/MyIP，MIT）：顶上总评，下面一格一格的检测卡片。样式是自己写的。 */
 :root{
-  --line:#e5e7eb; --muted:#6b7280;
-  --ok:#16a34a; --ok-bg:#dcfce7; --ok-border:#86efac; --ok-dark:#14532d;
-  --warn:#d97706; --warn-bg:#fef3c7; --warn-border:#fcd34d; --warn-dark:#78350f;
-  --bad:#dc2626; --bad-bg:#fee2e2; --bad-border:#fca5a5; --bad-dark:#7f1d1d;
-  --acc:#2563eb; --acc-bg:#dbeafe;
-  --card:#fff; --bg:#f3f4f6; --fg:#111827;
+  --bg:#e9ecef; --card:#f8f9fa; --raised:#fff; --sunk:#eef0f3; --line:#d7dbe0; --line-2:#c3c9d0;
+  --fg:#15181c; --fg-2:#4b525b; --muted:#5f666f;
+  --acc:#c6ee3a; --acc-hover:#b8e224; --acc-ink:#172000; --acc-text:#4a6500;
+  --ok:#0b7f6c; --ok-bg:rgba(11,127,108,.1); --ok-border:rgba(11,127,108,.32);
+  --warn:#935700; --warn-fill:#d98a00; --warn-bg:rgba(214,138,0,.13); --warn-border:rgba(214,138,0,.4);
+  --bad:#c02a2a; --bad-bg:rgba(196,43,43,.09); --bad-border:rgba(196,43,43,.35);
+  --info:#1c62c0; --info-bg:rgba(28,100,196,.1);
+  --r:10px; --shadow:0 1px 2px rgba(20,23,26,.05);
 }
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif}
-.wrap{max-width:600px;margin:0 auto;padding:16px 14px 40px}
-h1{font-size:22px;margin:6px 0 2px;letter-spacing:.5px}
-.sub{color:var(--muted);font-size:14px;margin:0 0 4px}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,-apple-system,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums}
+.wrap{max-width:1040px;margin:0 auto;padding:20px 16px 0}
+.head{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+.mark{flex:none;width:36px;height:36px;border-radius:9px;border:1px solid var(--line);background:var(--raised);display:grid;place-items:center}
+.mark i{width:18px;height:18px;border-radius:4px;background:#111 radial-gradient(circle,#ffb100 1.1px,transparent 1.5px) 0 0/4.5px 4.5px;box-shadow:inset 0 0 0 2px #111}
+h1{font-size:19px;font-weight:600;margin:0;line-height:1.3}
+.sub{color:var(--muted);font-size:13px;margin:1px 0 0;line-height:1.5}
 
-/* ---- 顶部总评横幅 ---- */
-.verdict-banner{display:flex;gap:14px;align-items:center;border-radius:16px;padding:18px 20px;margin:14px 0 12px;border:2px solid transparent;box-shadow:0 1px 4px rgba(0,0,0,.06)}
+/* ---- 顶上：总评 + 四个数 ---- */
+.top{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-bottom:12px}
+.verdict-banner{display:flex;gap:16px;align-items:center;border-radius:var(--r);padding:18px 20px;border:1px solid var(--line);background:var(--card);box-shadow:var(--shadow);min-width:0}
 .verdict-banner.ok{background:var(--ok-bg);border-color:var(--ok-border)}
 .verdict-banner.fail{background:var(--bad-bg);border-color:var(--bad-border)}
 .verdict-banner.warn{background:var(--warn-bg);border-color:var(--warn-border)}
-.verdict-banner.unknown{background:#fff;border-color:var(--line)}
-.verdict-icon{flex:none;width:52px;height:52px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:30px;font-weight:800;color:#fff;line-height:1}
-.verdict-banner.ok .verdict-icon{background:var(--ok)}
-.verdict-banner.fail .verdict-icon{background:var(--bad)}
-.verdict-banner.warn .verdict-icon{background:var(--warn)}
-.verdict-banner.unknown .verdict-icon{background:var(--muted)}
-.verdict-title{font-size:21px;font-weight:800;line-height:1.3}
-.verdict-banner.ok .verdict-title{color:var(--ok-dark)}
-.verdict-banner.fail .verdict-title{color:var(--bad-dark)}
-.verdict-banner.warn .verdict-title{color:var(--warn-dark)}
-.verdict-banner.unknown .verdict-title{color:var(--muted)}
-.verdict-sub{font-size:14px;color:var(--muted);margin-top:3px;line-height:1.5}
-
-/* ---- 统计条 ---- */
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:0 0 4px}
-.stat{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 6px;text-align:center;box-shadow:0 1px 3px rgba(0,0,0,.04)}
-.stat-num{display:block;font-size:24px;font-weight:800;line-height:1.2}
-.stat-label{font-size:12px;color:var(--muted)}
-.stat.ok .stat-num{color:var(--ok)}
+.verdict-icon{flex:none;width:52px;height:52px;border-radius:50%;display:grid;place-items:center;font-size:26px;font-weight:700;color:#fff;line-height:1;background:var(--muted)}
+.verdict-banner.ok .verdict-icon{background:var(--ok);box-shadow:0 0 0 6px var(--ok-bg)}
+.verdict-banner.fail .verdict-icon{background:var(--bad);box-shadow:0 0 0 6px var(--bad-bg)}
+.verdict-banner.warn .verdict-icon{background:var(--warn-fill);box-shadow:0 0 0 6px var(--warn-bg)}
+.verdict-banner.unknown .verdict-icon{animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.45}}
+.verdict-title{font-size:21px;font-weight:600;line-height:1.3}
+.verdict-banner.ok .verdict-title{color:var(--ok)}
+.verdict-banner.fail .verdict-title{color:var(--bad)}
+.verdict-banner.warn .verdict-title{color:var(--warn)}
+.verdict-banner.unknown .verdict-title{color:var(--fg-2)}
+.verdict-sub{font-size:13.5px;color:var(--fg-2);margin-top:2px;line-height:1.5}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.stat{position:relative;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px 12px;box-shadow:var(--shadow);overflow:hidden;display:flex;flex-direction:column-reverse}
+.stat::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--line-2)}
+.stat.ok::after{background:var(--ok)}.stat.fail::after{background:var(--bad)}.stat.warn::after{background:var(--warn-fill)}
+.stat-num{display:block;font-size:22px;font-weight:600;line-height:1.25}
+.stat-label{font-size:12px;color:var(--fg-2)}
 .stat.fail .stat-num{color:var(--bad)}
 .stat.warn .stat-num{color:var(--warn)}
 .stat.unknown .stat-num{color:var(--muted)}
+.stat.zero .stat-num{color:var(--line-2)}
+.stat.zero::after{background:var(--line)}
 
 /* ---- 卡片 ---- */
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin:12px 0;box-shadow:0 1px 3px rgba(0,0,0,.04)}
-.card h2{font-size:16px;margin:0 0 6px}
-.card.sec-ok{border-left:5px solid var(--ok)}
-.card.sec-fail{border-left:5px solid var(--bad)}
-.card.sec-warn{border-left:5px solid var(--warn)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:4px 16px 6px;margin:0 0 12px;box-shadow:var(--shadow);min-width:0}
+.card h2{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;margin:0 -16px;padding:11px 16px;border-bottom:1px solid var(--line)}
+.card h2::after{content:"";margin-left:auto;flex:none;width:9px;height:9px;border-radius:50%;background:var(--line-2)}
+.card.sec-ok h2::after{background:var(--ok)}
+.card.sec-warn h2::after{background:var(--warn-fill)}
+.card.sec-fail h2::after{background:var(--bad)}
+.card.sec-fail{border-color:var(--bad-border)}
+.grid .card{break-inside:avoid}
 
-/* ---- 问题区（单独置顶） ---- */
-.issues-card{border:2px solid var(--bad-border);background:#fef2f2}
-.issues-card h2{color:var(--bad);font-size:17px}
-.warns-card{border:2px solid var(--warn-border);background:#fffbeb}
-.warns-card h2{color:var(--warn);font-size:17px}
-.issues-list{margin:4px 0 0;padding:0;list-style:none}
-.issues-list li{padding:11px 0;border-top:1px solid rgba(220,38,38,.18)}
-.warns-card .issues-list li{border-top-color:rgba(217,119,6,.25)}
+/* ---- 要处理的问题、提醒（单独放在最上面） ---- */
+.issues-card{border-color:var(--bad-border);border-left:4px solid var(--bad)}
+.issues-card h2{color:var(--bad)}
+.warns-card{border-color:var(--warn-border);border-left:4px solid var(--warn-fill)}
+.warns-card h2{color:var(--warn)}
+.issues-card h2::after,.warns-card h2::after{display:none}
+.issues-list{margin:0;padding:0;list-style:none}
+.issues-list li{padding:11px 0;border-top:1px solid var(--line)}
 .issues-list li:first-child{border-top:0}
-.issue-name{font-weight:700;font-size:15px}
-.issues-card .issue-name{color:var(--bad-dark)}
-.warns-card .issue-name{color:var(--warn-dark)}
-.issue-val{font-size:14px;color:var(--muted);word-break:break-all;margin-top:1px}
-.issue-hint{font-size:14px;margin-top:4px;line-height:1.5}
-.issues-card .issue-hint{color:var(--bad)}
-.warns-card .issue-hint{color:var(--warn)}
+.issue-name{font-weight:600}
+.issue-val{font-size:13.5px;color:var(--fg-2);word-break:break-all;margin-top:1px}
+.issue-hint{font-size:13.5px;margin-top:6px;padding:7px 10px;border-radius:6px;line-height:1.5}
+.issues-card .issue-hint{color:var(--bad);background:var(--bad-bg)}
+.warns-card .issue-hint{color:var(--warn);background:var(--warn-bg)}
 
-/* ---- 检测行 ---- */
-.row{display:flex;gap:10px;justify-content:space-between;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}
+/* ---- 每一项检测 ---- */
+.row{display:flex;gap:12px;justify-content:space-between;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}
 .row:first-of-type{border-top:0}
-.row .nm{font-weight:600}
-.row .val{color:var(--muted);font-size:14px;word-break:break-all}
-.row .hint{color:var(--bad);font-size:14px}
+.row>div{min-width:0}
+.row .nm{font-weight:500}
+.row .val{color:var(--fg-2);font-size:13.5px;word-break:break-all}
+.row .hint{color:var(--bad);font-size:13.5px;margin-top:2px}
 .row .note{color:var(--muted);font-size:13px}
-.pill{flex:none;font-size:13px;font-weight:700;padding:3px 10px;border-radius:999px;white-space:nowrap}
-.pill.ok{color:var(--ok);background:#dcfce7}
-.pill.fail{color:var(--bad);background:#fee2e2}
-.pill.unknown{color:var(--muted);background:#f3f4f6}
-.pill.warn{color:var(--warn);background:#fef3c7}
-.pill.info{color:var(--muted);background:#f3f4f6}
-.pill.run{color:var(--acc);background:#dbeafe}
+.pill{flex:none;display:inline-flex;align-items:center;height:22px;font-size:12px;font-weight:500;padding:0 8px;border-radius:5px;white-space:nowrap;margin-top:1px}
+.pill.ok{color:var(--ok);background:var(--ok-bg)}
+.pill.fail{color:var(--bad);background:var(--bad-bg)}
+.pill.warn{color:var(--warn);background:var(--warn-bg)}
+.pill.unknown,.pill.info{color:var(--fg-2);background:var(--sunk)}
+.pill.run{color:var(--info);background:var(--info-bg)}
 .failist{margin:8px 0 0;padding-left:18px}
 .failist li{margin:4px 0}
-.btns{display:flex;flex-direction:column;gap:10px;margin-top:14px}
-button,a.btn{display:block;width:100%;text-align:center;padding:13px;border-radius:12px;border:1px solid var(--line);background:#fff;color:var(--fg);font-size:16px;cursor:pointer;text-decoration:none}
-button.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:700}
+
+/* ---- 底下的按钮：一直停在屏幕底部，不用翻到最后才能点“完成” ---- */
+.bar{position:sticky;bottom:0;z-index:5;margin:8px -16px 0;padding:10px 16px calc(10px + env(safe-area-inset-bottom));background:rgba(233,236,239,.94);border-top:1px solid var(--line);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button,a.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line-2);background:var(--raised);color:var(--fg);font:inherit;font-weight:500;cursor:pointer;text-decoration:none;text-align:center}
+button:hover,a.btn:hover{background:var(--sunk)}
+button.primary{flex:1 1 100%;background:var(--acc);border-color:var(--acc);color:var(--acc-ink);font-weight:600;font-size:16px}
+button.primary:hover{background:var(--acc-hover);border-color:var(--acc-hover)}
+#btn-retry{flex:0 0 auto;min-height:40px}
+#btn-optout,a.btn{flex:1 1 auto;min-height:40px;border-color:transparent;background:transparent;color:var(--fg-2);font-size:13px;padding:0 4px;white-space:nowrap}
 button:disabled{opacity:.5;cursor:default}
-.done-msg{color:var(--ok);font-weight:600;text-align:center;margin-top:10px}
+button:focus-visible,a.btn:focus-visible{outline:2px solid var(--acc-text);outline-offset:2px}
+.done-msg{color:var(--ok);font-weight:600;text-align:center}
+.done-msg:not(:empty){margin-top:8px}
 .err{color:var(--bad)}
 .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px}
+
+/* ---- 电脑、平板横屏：总评和数字并排，检测卡片两列，按钮排成一行 ---- */
+@media (min-width:860px){
+  .wrap{padding:28px 24px 0}
+  .top{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .verdict-banner{padding:22px 24px}
+  .grid{columns:2;column-gap:12px}
+  .bar{margin:8px -24px 0;padding:12px 24px}
+  .btns{flex-wrap:nowrap}
+  button.primary{flex:0 0 auto;order:9;min-width:220px;font-size:15px}
+  #btn-retry,#btn-optout,a.btn{flex:0 0 auto}
+  #btn-retry{order:8}
+  .btns::before{content:"";flex:1;order:7}
+  .done-msg{text-align:right}
+}
+@media (max-width:380px){
+  .verdict-banner{padding:14px;gap:12px}
+  .verdict-icon{width:44px;height:44px;font-size:22px}
+  .verdict-title{font-size:19px}
+  .stat{padding:8px 8px 10px}
+}
+@media (prefers-reduced-motion:reduce){.verdict-banner.unknown .verdict-icon{animation:none}}
 </style>
 </head>
 <body>
 <div class="wrap">
+<div class="head">
+<span class="mark" aria-hidden="true"><i></i></span>
+<div>
 <h1>上网状态检查</h1>
-<p class="sub">每天一次：连上路由器后检查出口、地区和泄漏情况。只提醒，不拦网——点“完成”就可以上网。</p>
+<p class="sub">每天一次：连上路由器后检查出口、地区和泄漏情况。只提醒，不拦网，点“完成”就可以上网。</p>
+</div>
+</div>
 
-<div class="verdict-banner unknown" id="verdict-banner">
-<div class="verdict-icon" id="verdict-icon">…</div>
+<div class="top">
+<div class="verdict-banner unknown" id="verdict-banner" role="status" aria-live="polite">
+<div class="verdict-icon" id="verdict-icon" aria-hidden="true">…</div>
 <div>
 <div class="verdict-title" id="verdict">正在检测…</div>
 <div class="verdict-sub" id="verdict-sub">正在检查出口、地区和泄漏情况，请稍等</div>
 </div>
 </div>
-
 <div class="stats" id="stats">
 <div class="stat ok"><span class="stat-num" id="stat-ok">–</span><span class="stat-label">通过</span></div>
 <div class="stat fail"><span class="stat-num" id="stat-fail">–</span><span class="stat-label">失败</span></div>
 <div class="stat warn"><span class="stat-num" id="stat-warn">–</span><span class="stat-label">提醒</span></div>
 <div class="stat unknown"><span class="stat-num" id="stat-unknown">–</span><span class="stat-label">测不出来</span></div>
+</div>
 </div>
 
 <div class="card issues-card" id="issues-card" style="display:none">
@@ -127,20 +177,24 @@ button:disabled{opacity:.5;cursor:default}
 <ul class="issues-list" id="warnlist"></ul>
 </div>
 
+<div class="grid">
 <div class="card" id="card-exit"><h2>① 出口与一致性</h2><div id="sec-exit"></div></div>
 <div class="card" id="card-region"><h2>② 地区一致性</h2><div id="sec-region"></div></div>
 <div class="card" id="card-leak"><h2>③ 泄漏</h2><div id="sec-leak"></div></div>
 <div class="card" id="card-fp"><h2>④ 指纹展示（只展示，不阻断）</h2><div id="sec-fp"></div></div>
 <div class="card" id="card-headers"><h2>⑤ 请求头与代理痕迹</h2><div id="sec-headers"></div></div>
 <div class="card" id="card-router"><h2>⑥ 路由器侧状态</h2><div id="sec-router"></div></div>
-
-<div class="btns">
-<a class="btn" href="https://ip.net.coffee/claude/" target="_blank" rel="noreferrer">去看完整评分（外部检测页）</a>
-<button class="primary" id="btn-done">完成 / 继续上网</button>
-<button id="btn-optout">这台设备不再提示</button>
-<button id="btn-retry">重新检测</button>
 </div>
-<div class="done-msg" id="done-msg"></div>
+
+<div class="bar">
+<div class="btns">
+<button class="primary" id="btn-done">完成，继续上网</button>
+<button id="btn-retry">重新检测</button>
+<button id="btn-optout">这台设备不再提示</button>
+<a class="btn" href="https://ip.net.coffee/claude/" target="_blank" rel="noreferrer" title="打开外部检测页看完整评分">外部完整评分</a>
+</div>
+<div class="done-msg" id="done-msg" role="status"></div>
+</div>
 </div>
 
 <script>
@@ -461,6 +515,10 @@ function updateVerdict() {
   $("stat-fail").textContent = fails.length;
   $("stat-warn").textContent = warns.length;
   $("stat-unknown").textContent = unknowns.length;
+  // 数字是 0 的那一格不上颜色（只是样子，不影响判定）
+  [["stat-ok", oks], ["stat-fail", fails], ["stat-warn", warns], ["stat-unknown", unknowns]].forEach(function(p) {
+    $(p[0]).parentNode.classList.toggle("zero", p[1].length === 0);
+  });
   // 问题区：只列失败项
   fl.innerHTML = "";
   if (fails.length) {
@@ -496,13 +554,13 @@ function updateVerdict() {
     banner.className = "verdict-banner fail";
     icon.textContent = "✕";
     v.textContent = "发现 " + fails.length + " 个问题";
-    sub.textContent = "先看上面红框里的问题，按里面的改法处理；改完点“重新检测”。";
+    sub.textContent = "先看下面“需要处理的问题”，按里面的改法处理；改完点“重新检测”。";
   } else if (done === CHECKS.length) {
     if (warns.length) {
       banner.className = "verdict-banner warn";
       icon.textContent = "!";
       v.textContent = "基本正常，有 " + warns.length + " 项提醒";
-      sub.textContent = "没有失败项；提醒事项在下面黄框里，看一眼就行。";
+      sub.textContent = "没有失败项；下面“提醒事项”看一眼就行。";
     } else if (unknowns.length) {
       banner.className = "verdict-banner ok";
       icon.textContent = "✓";

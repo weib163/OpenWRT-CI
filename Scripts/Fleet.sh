@@ -206,6 +206,18 @@ start() {
 EOF
 chmod 755 "$FILES_DIR/etc/init.d/fleet-agent"
 
+# 对时：源码默认配的 4 个时间服务器都在国内，再加 2 个海外的（国内的连不上时用；苹果的国内外都通）。
+# 时间服务器的域名 fleet-agent 会让它走本地 DNS、不经代理，所以海外线路不通时也照样能对时。
+cat > "$FILES_DIR/etc/uci-defaults/97-fleet-ntp" <<'EOF'
+#!/bin/sh
+uci -q get system.ntp >/dev/null || exit 0
+for s in time.apple.com time.cloudflare.com; do
+	uci -q get system.ntp.server | tr ' ' '\n' | grep -qx "$s" || uci add_list system.ntp.server="$s"
+done
+uci commit system
+exit 0
+EOF
+
 cat > "$FILES_DIR/etc/uci-defaults/97-fleet-agent" <<'EOF'
 #!/bin/sh
 /etc/init.d/fleet-agent enable
