@@ -178,6 +178,7 @@ cat > "$FILES_DIR/lib/upgrade/keep.d/fleet" <<'EOF'
 /etc/fleet/portal-clients.json
 /etc/fleet/upgrade.json
 /etc/fleet/health-log.json
+/etc/fleet/outages.json
 EOF
 
 # 第一次开机（刷机或升级后）：记下是不是保留设置升级上来的。fleet-agent 据此在开机 4 分钟后自检，结果报给服务器。

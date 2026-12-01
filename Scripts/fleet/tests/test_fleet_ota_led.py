@@ -183,13 +183,13 @@ class LedTests(Base):
         self.assertEqual((p["hot"], p["download"], p["flash"]), ([1, 0, 0, 1000], [0, 0, 1, 1000], [0, 0, 1, 150]))
 
     def test_models_without_the_lights_are_left_alone(self):
-        self.h.exec_map["ping -c 2"] = "ok\n"
+        self.h.exec_map["ping -c 2"] = "round-trip min/avg/max = 5.1/6.4/7.9 ms\n"
         self.health()
         self.assertEqual(self.led_cmds(), [])
 
     def test_green_when_all_is_well_and_only_written_on_change(self):
         self.leds()
-        self.h.exec_map["ping -c 2"] = "ok\n"
+        self.h.exec_map["ping -c 2"] = "round-trip min/avg/max = 5.1/6.4/7.9 ms\n"
         self.h.files["/etc/fleet/state.json"] = json.dumps({"status": "active", "chain": "ok"})
         self.health()
         (cmd,) = self.led_cmds()
@@ -252,7 +252,7 @@ class LedTests(Base):
 class TailscaleHealTests(Base):
     def test_restart_after_an_hour_without_sync(self):
         f = self.h.files
-        self.h.exec_map["ping -c 2"] = "ok\n"
+        self.h.exec_map["ping -c 2"] = "round-trip min/avg/max = 5.1/6.4/7.9 ms\n"
         f["/proc/uptime"] = "3000.00 1.00\n"
         self.health()
         self.assertEqual(self.h.ts_restarts, 0)  # 开机不到一小时

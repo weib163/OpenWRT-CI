@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.3"
+M.VERSION = "1.4.5"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -73,6 +73,13 @@ M.OTA_MAX_SECS = 1800 -- 一次最多下这么久；下了一半的留着，下�
 -- 卡住多久算卡死（秒）：到时间就结束掉重来
 M.LOCK_MAX = { sync = 1800, health = 900, ota = 4500 }
 M.SYNC_OK_FILE = "/tmp/fleet/sync-ok" -- 上次同步成功时开机了多少秒
+-- 断网记录：正在断的记在内存盘里，恢复后把“什么时候、多久、原因”写进闪存（随升级保留），同步时报最近 7 天的
+M.OUTAGE_NOW = "/tmp/fleet/outage.json"
+M.OUTAGE_LOG = "/etc/fleet/outages.json"
+M.OUTAGE_MIN_SECS = 120 -- 不到 2 分钟的抖动不记
+M.OUTAGE_KEEP = 20
+M.NET_FILE = "/tmp/fleet/net.json" -- 每分钟查的宽带情况：通不通、国内延迟
+M.QUALITY_FILE = "/tmp/fleet/quality.json" -- 上次同步时经整条链路测到的海外延迟
 M.TS_RESTART_STAMP = "/tmp/fleet/ts-restart"
 -- 底部指示灯（红、绿、蓝三颗，只能开关）：{红, 绿, 蓝, 闪烁时亮和灭各多少毫秒}
 M.LED_DIR = "/sys/class/leds"
@@ -1389,10 +1396,12 @@ end
 
 -- 经整条链路查出口 IP（Cloudflare 的 trace 页面）；查不到返回 nil
 function M.probe()
-	local out = M.env.exec("curl -s -m 20 -x socks5h://127.0.0.1:" .. M.PROBE_PORT
+	local out = M.env.exec("curl -s -m 20 -w '\\nfleet_secs=%{time_total}\\n' -x socks5h://127.0.0.1:" .. M.PROBE_PORT
 		.. " https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null")
 	local ip = ("\n" .. out):match("\nip=([%d%.]+)")
-	if ip and M.is_ipv4(ip) then return ip end
+	-- 第二个返回值：这一趟用了多少毫秒（海外延迟，含连接和握手）
+	local secs = tonumber(out:match("fleet_secs=([%d%.]+)"))
+	if ip and M.is_ipv4(ip) then return ip, secs and math.floor(secs * 1000 + 0.5) or nil end
 	return nil
 end
 
@@ -1706,6 +1715,157 @@ function M.health_query(build)
 end
 
 -- ------------------------------------------------------------ 升级后自检（1.4.3）
+-- ------------------------------------------------------------ 宽带、断网记录、家里设备（上报用）
+local function iface_ok(name)
+	return type(name) == "string" and name:match("^[%w%._%-]+$") ~= nil
+end
+
+local function private_ip(ip)
+	local a, b = tostring(ip or ""):match("^(%d+)%.(%d+)%.%d+%.%d+$")
+	a, b = tonumber(a), tonumber(b)
+	if not a then return false end
+	return a == 10 or (a == 172 and b >= 16 and b <= 31) or (a == 192 and b == 168) or (a == 100 and b >= 64 and b <= 127)
+end
+
+-- 宽带口：上网方式、网线有没有插、协商到多少兆、是不是接在别的路由器后面（拿到的是内网地址）
+function M.wan_info(c)
+	local w = {}
+	local proto = c:get("network", "wan", "proto")
+	if type(proto) == "string" and proto:match("^%l+$") then w.proto = proto end
+	local dev = c:get("network", "wan", "device") or c:get("network", "wan", "ifname")
+	if iface_ok(dev) then
+		local carrier = trim(M.env.read("/sys/class/net/" .. dev .. "/carrier"))
+		if carrier == "1" or carrier == "0" then w.carrier = carrier == "1" end
+		local speed = tonumber(trim(M.env.read("/sys/class/net/" .. dev .. "/speed")))
+		if speed and speed > 0 then w.speed = speed end
+	end
+	local ok, st = pcall(json().parse, M.env.exec("ubus call network.interface.wan status 2>/dev/null"))
+	if ok and type(st) == "table" and type(st["ipv4-address"]) == "table" and type(st["ipv4-address"][1]) == "table" then
+		w.nat = private_ip(st["ipv4-address"][1].address)
+	end
+	return w
+end
+
+-- 宽带通不通。返回 (通不通, 不通的原因, 国内延迟毫秒)。原因：cable 网线没插或光猫没信号，auth 拨号账号密码不对或欠费，
+-- pppoe 拨号没成功，dhcp 没拿到地址，noroute 没有出口，nonet 有地址但出不去
+function M.net_check(c)
+	local w = M.wan_info(c)
+	if w.carrier == false then return false, "cable" end
+	if not M.wan_up() then
+		if w.proto == "pppoe" then
+			local log = M.env.exec("logread -e pppd 2>/dev/null | tail -n 30")
+			return false, log:find("uthentication failed", 1, true) and "auth" or "pppoe"
+		end
+		return false, w.proto == "dhcp" and "dhcp" or "noroute"
+	end
+	local out = M.env.exec("for h in " .. table.concat(M.LOCAL_DNS, " ")
+		.. "; do ping -c 2 -W 2 $h 2>/dev/null | grep 'min/avg/max' && break; done")
+	local avg = tonumber(out:match("=%s*[%d%.]+/([%d%.]+)/"))
+	if not avg then return false, "nonet" end
+	return true, nil, math.floor(avg + 0.5)
+end
+
+-- 每分钟：断网开始时记在内存盘里；恢复时断了 2 分钟以上的写进闪存（时间、多久、原因）
+function M.track_outage(ok, why, now)
+	local cur = M.read_json(M.OUTAGE_NOW)
+	local up = M.uptime() or 0
+	if not ok then
+		if not cur then
+			M.write_json(M.OUTAGE_NOW, { up = up, why = why or "" })
+		elseif why and why ~= cur.why then
+			cur.why = why -- 原因以最后查到的为准（刚断时可能还看不出来）
+			M.write_json(M.OUTAGE_NOW, cur)
+		end
+		return nil
+	end
+	if not cur then return nil end
+	M.env.remove(M.OUTAGE_NOW)
+	local secs = up - (tonumber(cur.up) or up)
+	if secs < M.OUTAGE_MIN_SECS then return nil end
+	local list = {}
+	for _, e in ipairs(M.read_json(M.OUTAGE_LOG) or {}) do
+		if type(e) == "table" and now - (tonumber(e.at) or 0) < M.HEALTH_DAYS * 86400 then list[#list + 1] = e end
+	end
+	-- 开始时间按“现在减去断了多久”算：断网时路由器的时钟可能还没对上
+	local entry = { at = now - secs, secs = secs, why = type(cur.why) == "string" and cur.why:match("^%l*$") or "" }
+	list[#list + 1] = entry
+	while #list > M.OUTAGE_KEEP do table.remove(list, 1) end
+	M.write_json(M.OUTAGE_LOG, list)
+	M.env.log("宽带恢复了：断了 " .. math.floor(secs / 60) .. " 分钟" .. (entry.why ~= "" and ("（" .. entry.why .. "）") or ""))
+	return entry
+end
+
+-- 最近 7 天的断网：次数:总分钟:最近一次的开始时间:它断了几分钟:原因；没有返回 nil
+function M.outage_report(now)
+	local n, total, last = 0, 0, nil
+	for _, e in ipairs(M.read_json(M.OUTAGE_LOG) or {}) do
+		local at, secs = tonumber(type(e) == "table" and e.at), tonumber(type(e) == "table" and e.secs)
+		if at and secs and now - at < M.HEALTH_DAYS * 86400 then
+			n, total = n + 1, total + secs
+			if not last or at > last.at then last = { at = at, secs = secs, why = e.why } end
+		end
+	end
+	if not last then return nil end
+	local why = type(last.why) == "string" and last.why:match("^%l+$") or "x"
+	return string.format("%d:%d:%d:%d:%s", n, math.floor(total / 60), last.at, math.floor(last.secs / 60), why)
+end
+
+-- 无线：几组在广播 / 几组开着
+function M.wifi_radios()
+	local ok, w = pcall(json().parse, M.env.exec("ubus call network.wireless status 2>/dev/null"))
+	if not ok or type(w) ~= "table" then return nil end
+	local up, enabled = 0, 0
+	for _, r in pairs(w) do
+		if type(r) == "table" and r.disabled ~= true then
+			enabled = enabled + 1
+			if r.up == true then up = up + 1 end
+		end
+	end
+	return up, enabled
+end
+
+-- 家里有几台设备在线（只数个数）：局域网里有应答的地址数、连着无线的台数
+function M.client_counts()
+	local lan = 0
+	for line in (M.env.read("/proc/net/arp") or ""):gmatch("[^\n]+") do
+		local flags, dev = line:match("^%S+%s+%S+%s+(%S+)%s+%S+%s+%S+%s+(%S+)")
+		if dev == "br-lan" and flags ~= "0x0" then lan = lan + 1 end
+	end
+	local wifi = tonumber(M.env.exec("for i in $(iwinfo 2>/dev/null | awk '/ESSID/ {print $1}'); do iwinfo \"$i\" assoclist; done "
+		.. "2>/dev/null | grep -c dBm"):match("%d+"))
+	return lan, wifi
+end
+
+-- 这些也顺带报上去：路由器的时钟、宽带口、设备数、无线、闪存剩余和寿命、断网记录、线路延迟
+function M.extra_query(c, now)
+	local q = "&now=" .. now
+	local w = M.wan_info(c)
+	if w.proto then
+		q = q .. "&wan=" .. w.proto .. "," .. (w.speed or "") .. "," .. (w.nat == nil and "" or (w.nat and 1 or 0))
+	end
+	local lan, wifi = M.client_counts()
+	q = q .. "&cl=" .. lan .. "," .. (wifi or "")
+	local up, enabled = M.wifi_radios()
+	if up then q = q .. "&wf=" .. up .. "," .. enabled end
+	local free = tonumber(M.env.exec("df -k /overlay 2>/dev/null | awk 'NR==2 {print $4}'"):match("%d+"))
+	if free then q = q .. "&ov=" .. math.floor(free / 1024) end
+	-- eMMC 寿命：两个数（0x01 到 0x0b，每 1 代表用掉 10%），报大的那个
+	local a, b = (M.env.read("/sys/block/mmcblk0/device/life_time") or ""):match("0x(%x+)%s+0x(%x+)")
+	if a then q = q .. "&em=" .. math.max(tonumber(a, 16), tonumber(b, 16)) end
+	local out = M.outage_report(now)
+	if out then q = q .. "&out=" .. out end
+	local net = M.read_json(M.NET_FILE)
+	if net and tonumber(net.ms) and now - (tonumber(net.at) or 0) < 300 then q = q .. "&dl=" .. math.floor(net.ms) end
+	local quality = M.read_json(M.QUALITY_FILE)
+	if quality and tonumber(quality.ms) and now - (tonumber(quality.at) or 0) < 1800 then
+		q = q .. "&lat=" .. math.floor(quality.ms)
+	end
+	-- 刷机或恢复出厂后第一次上线
+	local u = M.read_json(M.UPGRADE_FILE)
+	if u and u.fresh == true and not u.fresh_reported then q = q .. "&fb=1" end
+	return q
+end
+
 local function running(name)
 	return M.env.exec("pidof " .. name .. " >/dev/null 2>&1 && echo ok"):match("ok") ~= nil
 end
@@ -1713,17 +1873,8 @@ end
 -- 现在的状态（升级前记一份，新系统开机后对照）
 function M.snapshot(state)
 	local s = { wan = M.wan_up() == true, chain = type(state) == "table" and state.chain or nil }
-	local ok, w = pcall(json().parse, M.env.exec("ubus call network.wireless status 2>/dev/null"))
-	if ok and type(w) == "table" then
-		local up, enabled = 0, 0
-		for _, r in pairs(w) do
-			if type(r) == "table" and r.disabled ~= true then
-				enabled = enabled + 1
-				if r.up == true then up = up + 1 end
-			end
-		end
-		s.wifi, s.wifi_enabled = up, enabled
-	end
+	local up, enabled = M.wifi_radios()
+	if up then s.wifi, s.wifi_enabled = up, enabled end
 	s.lan = running("dnsmasq")
 	s.proxy = M.env.exec("pidof sing-box >/dev/null 2>&1 && nft list table inet sing-box >/dev/null 2>&1 && echo ok")
 		:match("ok") ~= nil
@@ -1992,6 +2143,9 @@ function M.run(opts)
 	-- 健康数据、升级后自检结果（出错也不能影响正常同步）
 	local hq_ok, hq = pcall(M.health_query, build)
 	if hq_ok then url = url .. hq else M.env.log("健康数据没报：" .. tostring(hq)) end
+	-- 时钟、宽带口、设备数、无线、闪存、断网记录、线路延迟（1.4.5）
+	local xq_ok, xq = pcall(M.extra_query, c, M.env.now())
+	if xq_ok then url = url .. xq else M.env.log("宽带和设备情况没报：" .. tostring(xq)) end
 	local body = M.fetch(url, tonumber(conf.timeout) or 20)
 	if not body then
 		M.env.log("连不上下发服务或它暂时出错，保持现有配置")
@@ -2009,6 +2163,14 @@ function M.run(opts)
 	end
 	-- 同步成功：记下时间（很久没成功会重启 Tailscale）；后台升级的结果报上去了就清掉
 	M.env.write(M.SYNC_OK_FILE, tostring(M.uptime() or 0))
+	-- “刷机或恢复出厂后第一次上线”报上去了：记下，不再报
+	if xq_ok and xq:find("&fb=1", 1, true) then
+		local u = M.read_json(M.UPGRADE_FILE)
+		if u then
+			u.fresh_reported = true
+			M.write_json(M.UPGRADE_FILE, u)
+		end
+	end
 	if ota_res ~= "" and trim(M.env.read(M.OTA_RESULT)) == ota_res then M.env.remove(M.OTA_RESULT) end
 
 	local new_err = ""
@@ -2030,14 +2192,16 @@ function M.run(opts)
 	if res.dns then M.env.restart_dnsmasq() end
 
 	-- 正常时经整条链路（VPN → 服务器 → 住宅 IP）查一次出口 IP：查不到就报 chain_down（管理页告警，屏幕显示 PROXY ERR）
-	local chain, egress = nil, nil
+	local chain, egress, lat = nil, nil, nil
 	if res.mode == "vpn" then
 		M.env.sleep(res.proxy and 5 or 0)
-		egress = M.probe()
+		egress, lat = M.probe()
 		if not egress then
 			M.env.sleep(10)
-			egress = M.probe()
+			egress, lat = M.probe()
 		end
+		-- 海外延迟：记在内存盘里，下次同步报（不写闪存）
+		if lat then M.write_json(M.QUALITY_FILE, { ms = lat, at = M.env.now() }) end
 		chain = egress and "ok" or "down"
 		if not egress then
 			M.env.log("经 VPN 连不出去：海外网站现在打不开（国内正常）")
@@ -2227,9 +2391,7 @@ end
 
 -- 宽带是不是真的通：有默认路由，并且 ping 得到国内的公共 DNS（两个里通一个就算）
 function M.net_ok()
-	if not M.wan_up() then return false end
-	return M.env.exec("for h in " .. table.concat(M.LOCAL_DNS, " ")
-		.. "; do ping -c 2 -W 2 $h >/dev/null 2>&1 && { echo ok; break; }; done"):match("ok") ~= nil
+	return (M.net_check(M.env.cursor()))
 end
 
 -- 指示灯该是哪种（M.LED_PATTERNS 的名字）。先看正在做的事，再看最要紧的问题
@@ -2374,7 +2536,9 @@ function M.health_run()
 	-- 底部指示灯、管理通道自愈（出错不能影响屏幕）
 	if fleet_on then
 		local lok, lerr = pcall(function()
-			local net = M.net_ok()
+			local net, why, ms = M.net_check(c)
+			M.write_json(M.NET_FILE, { ok = net, why = why, ms = ms, at = M.env.now() })
+			M.track_outage(net, why, M.env.now())
 			if conf.led ~= "0" then
 				M.led_tick({ ota = M.ota_phase(), hot = health.hot, net = net, status = state.status, chain = state.chain })
 			end
