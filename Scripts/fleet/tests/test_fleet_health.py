@@ -224,7 +224,7 @@ class IdleUpgradeTests(Base):
         self.serve_ota()
         self.h.main("--now")
         self.assertEqual(self.h.upgrades, [])
-        self.assertFalse(any("fleet-ota" in c for c in self.h.commands))  # 没白下载
+        self.assertFalse(any("/tmp/fleet-ota" in c for c in self.h.commands))  # 没白下载
         self.assertIsNone(self.h.files.get("/etc/fleet/last_error"))  # 不算出错
         self.assertTrue([l for l in self.h.logs if "家里正在用网（5000 kbit/s）" in l])
 

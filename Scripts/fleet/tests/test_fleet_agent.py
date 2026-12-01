@@ -837,7 +837,8 @@ class OtaTests(RunTests):
         self.serve(r)
 
     def errors(self):
-        return self.h.files.get("/etc/fleet/last_error")
+        # 后台升级没成的原因（下次同步报上去）；型号不对这种在同步里就发现的记在 last_error
+        return self.h.files.get("/tmp/fleet/ota-result") or self.h.files.get("/etc/fleet/last_error")
 
     def test_happy_path_upgrades(self):
         self.serve_ota()
@@ -879,7 +880,20 @@ class OtaTests(RunTests):
         self.check_refused("ota_download")
 
     def test_download_failure(self):
-        self.h.run_map["uclient-fetch"] = 1024
+        self.h.exec_map["curl -sS -L --fail"] = "000 7\n"  # 连不上
+        self.serve_ota()
+        self.check_refused("ota_download")
+        self.assertEqual(self.query()["err"], "")  # 这一轮同步时还不知道
+        self.h.main()
+        self.assertEqual(self.query()["err"], "ota_download")  # 下一轮报上去
+        # 报上去就清掉；服务器不再发升级后，下一轮不会重复报
+        self.serve(resp("unchanged"))
+        self.h.main()
+        self.h.main()
+        self.assertEqual(self.query()["err"], "")
+
+    def test_signature_download_failure(self):
+        self.h.run_map["uclient-fetch -q -T 60 -O '/tmp/fleet-ota/fw.bin.sig'"] = 1024
         self.serve_ota()
         self.check_refused("ota_download")
 
@@ -902,7 +916,7 @@ class OtaTests(RunTests):
         self.serve_ota()
         self.h.main()
         self.assertEqual(self.h.upgrades, [])
-        self.assertFalse(any("fleet-ota" in c for c in self.h.commands))
+        self.assertFalse(any("/tmp/fleet-ota" in c for c in self.h.commands))
 
     def test_gives_up_after_two_tries_and_reports_failure(self):
         self.serve_ota()

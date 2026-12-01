@@ -140,6 +140,11 @@ class AgentHarness:
         env.upgrade = lambda img: self.upgrades.append(img)
         self.reboots = 0
         env.reboot = self._reboot
+        # 后台升级：测试里直接接着做完（真机上是另起一个进程）
+        self.ota_spawns = 0
+        env.spawn_ota = self._spawn_ota
+        self.ts_restarts = 0
+        env.restart_tailscale = self._restart_tailscale
         self.dnsmasq_restarts = 0
         self.wifi_reloads = 0
         self.cursor = self.new_cursor(self.to_lua(copy.deepcopy(DEFAULT_UCI)))
@@ -152,6 +157,7 @@ class AgentHarness:
         self.exec_map["sing-box version"] = "sing-box version 1.14.4\n\nEnvironment: go1.25.5 linux/arm64\n"
         self.exec_map["socks5h://127.0.0.1:7891"] = TRACE
         self.exec_map["pidof sing-box"] = "ok\n"
+        self.exec_map["curl -sS -L --fail"] = "200 0\n"  # 升级包下载：默认成功
 
     # ---- JSON 桥
     def to_lua(self, v):
@@ -209,6 +215,13 @@ class AgentHarness:
 
     def _reboot(self):
         self.reboots += 1
+
+    def _spawn_ota(self):
+        self.ota_spawns += 1
+        self.M.ota_run()
+
+    def _restart_tailscale(self):
+        self.ts_restarts += 1
 
     # ---- 便捷方法
     def proxy(self):

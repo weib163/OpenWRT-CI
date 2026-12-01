@@ -62,6 +62,31 @@ M.HEALTH_DAYS = 7
 M.CHECK_AFTER = 240 -- 开机 4 分钟后自检
 M.CHECK_TRIES = 5 -- 连续 5 分钟不过才算不过（宽带临时断一下这种不算）
 M.ACTIONS = { reboot = "重启", restart_proxy = "重启代理", diagnose = "诊断" }
+-- 升级包在后台单独下载（fleet-agent --ota），同步照常进行
+M.OTA_LOCK_DIR = "/var/lock/fleet-ota.lock"
+M.OTA_OFFER = "/tmp/fleet/ota-offer.json" -- 服务器发来的升级信息
+M.OTA_RESULT = "/tmp/fleet/ota-result" -- 这次没升成的原因：下次同步报上去
+M.OTA_BUSY = "/tmp/fleet/ota-busy" -- 正在下载（download）还是正在写入（flash）：指示灯用
+M.OTA_SLOW_BPS = 20000 -- 连续 OTA_SLOW_SECS 秒不到这个速度（字节/秒）就先停
+M.OTA_SLOW_SECS = 120
+M.OTA_MAX_SECS = 1800 -- 一次最多下这么久；下了一半的留着，下次接着下
+-- 卡住多久算卡死（秒）：到时间就结束掉重来
+M.LOCK_MAX = { sync = 1800, health = 900, ota = 4500 }
+M.SYNC_OK_FILE = "/tmp/fleet/sync-ok" -- 上次同步成功时开机了多少秒
+M.TS_RESTART_STAMP = "/tmp/fleet/ts-restart"
+-- 底部指示灯（红、绿、蓝三颗，只能开关）：{红, 绿, 蓝, 闪烁时亮和灭各多少毫秒}
+M.LED_DIR = "/sys/class/leds"
+M.LED_COLORS = { "red", "green", "blue" }
+M.LED_PATTERNS = {
+	ok = { 0, 1, 0 }, -- 绿：国内、海外都通
+	net = { 1, 0, 0 }, -- 红：宽带不通
+	pay = { 1, 1, 0 }, -- 黄：到期、超流量、停用
+	chain = { 1, 0, 1 }, -- 紫：宽带通，海外线路不通
+	setup = { 0, 0, 1 }, -- 蓝：还没开通好
+	hot = { 1, 0, 0, 1000 }, -- 红色慢闪：温度过高
+	download = { 0, 0, 1, 1000 }, -- 蓝色慢闪：正在下载升级包
+	flash = { 0, 0, 1, 150 }, -- 蓝色快闪：正在写入固件，不能断电
+}
 -- 指定域名停用名单（16 个）：环境检测不达标时自动拦，达标时放行。
 -- 服务器每次同步也会下发一份名单（domain_block_domains），有下发的用下发的，没有就用这里这份。
 M.BLOCK_DOMAINS = { "claude.ai", "anthropic.com", "claude.com", "claudeusercontent.com",
@@ -893,6 +918,9 @@ M.env = {
 	upgrade = function(img) os.execute("( sleep 5; sysupgrade " .. shell_quote(img) .. " ) >/dev/null 2>&1 &") end,
 	-- 管理页点了重启：等几秒让日志写完
 	reboot = function() os.execute("( sleep 3; reboot ) >/dev/null 2>&1 &") end,
+	-- 升级包在后台另起一个进程下载、校验、刷机
+	spawn_ota = function() os.execute("( /usr/bin/fleet-agent --ota ) >/dev/null 2>&1 &") end,
+	restart_tailscale = function() os.execute("/etc/init.d/tailscale restart >/dev/null 2>&1 &") end,
 }
 
 local function json()
@@ -947,6 +975,33 @@ function M.download(url, path, timeout)
 		.. shell_quote(url) .. " >/dev/null 2>&1") == 0
 end
 
+-- 下载大文件（升级包）：断点续传；连续 2 分钟不到 20KB/s，或者一次超过 30 分钟就停，下了一半的留着下次接着下。
+-- 成功返回 true；否则返回 false 和原因（"slow" 太慢或超时，"fail" 其他）
+function M.download_big(url, path)
+	local function curl(resume)
+		local out = M.env.exec("curl -sS -L --fail --connect-timeout 30 --speed-limit " .. M.OTA_SLOW_BPS
+			.. " --speed-time " .. M.OTA_SLOW_SECS .. " --max-time " .. M.OTA_MAX_SECS
+			.. (resume and " -C -" or "") .. " -w '%{http_code}' -o " .. shell_quote(path) .. " "
+			.. shell_quote(url) .. " 2>/dev/null; echo \" $?\"")
+		local http, rc = out:match("(%d*)%s+(%d+)%s*$")
+		return tonumber(rc), tonumber(http)
+	end
+	local rc, http = curl(true)
+	if rc == 33 or http == 416 then
+		-- 对面不支持接着下，或者这一段要不到：清掉，从头下一次
+		M.env.remove(path)
+		rc = curl(false)
+	end
+	if rc == 0 then return true end
+	if rc == nil or rc == 127 then
+		-- 固件里没有 curl：用老办法整个下
+		M.env.remove(path)
+		if M.download(url, path, 900) then return true end
+		return false, "fail"
+	end
+	return false, rc == 28 and "slow" or "fail"
+end
+
 function M.read_json(path)
 	local data = M.env.read(path)
 	if not data or data == "" then return nil end
@@ -960,7 +1015,7 @@ function M.write_json(path, v)
 end
 
 local function read_conf(c)
-	local conf = { enabled = "1", server = "", port = "8080", timeout = "20", temp_alert = "", ota = "1" }
+	local conf = { enabled = "1", server = "", port = "8080", timeout = "20", temp_alert = "", ota = "1", led = "1" }
 	c:foreach("fleet", "agent", function(s)
 		for k in pairs(conf) do
 			if s[k] ~= nil then conf[k] = s[k] end
@@ -1381,7 +1436,7 @@ function M.check_last_upgrade(build)
 	return nil
 end
 
--- 批量升级：下载、核对大小和 SHA-256、验签、sysupgrade -T 检查，都通过才升级。
+-- 批量升级：下载、核对大小和 SHA-256、验签、sysupgrade -T 检查，都通过才升级。在后台进程里跑（M.ota_run）。
 -- 返回 (错误代码 或 nil, 是否已经开始升级)
 function M.ota(o, base)
 	local pub = M.env.read(M.PUBKEY)
@@ -1393,22 +1448,43 @@ function M.ota(o, base)
 	if tries >= M.OTA_MAX_TRIES then return nil, false end
 	-- 刚开始升级不到 15 分钟：可能还在刷写、马上要重启，别重复下载
 	if tries > 0 and M.env.now() - (tonumber(att.started) or 0) < 900 then return nil, false end
-	local free_kb = tonumber(M.env.exec("df -k /tmp 2>/dev/null | awk 'NR==2 {print $4}'"):match("%d+") or "0")
-	if free_kb * 1024 < o.size * 1.2 + 16 * 1024 * 1024 then return "ota_space", false end
 	-- 家里正在用网：这次先不升（服务器下次同步再给）
 	if M.busy(o.idle) then return nil, false end
 
-	local img, sig = M.OTA_DIR .. "/fw.bin", M.OTA_DIR .. "/fw.bin.sig"
+	local img, sig, mark = M.OTA_DIR .. "/fw.bin", M.OTA_DIR .. "/fw.bin.sig", M.OTA_DIR .. "/for"
 	local function cleanup() M.env.run("rm -rf " .. M.OTA_DIR) end
-	cleanup()
-	M.env.run("mkdir -p " .. M.OTA_DIR)
-	M.env.log("开始下载升级包 " .. o.version .. "（" .. math.floor(o.size / 1048576) .. "MB）")
-	if not M.download(base .. o.url, img, 900) or not M.download(base .. o.sig, sig, 60) then
-		cleanup()
-		return "ota_download", false
+	local function size_of()
+		return tonumber((M.env.exec("wc -c < " .. shell_quote(img)):match("%d+")) or "0")
 	end
-	local size = tonumber((M.env.exec("wc -c < " .. shell_quote(img)):match("%d+")) or "0")
-	if size ~= o.size then
+	-- 上次下了一半的：是这一版的就接着下，不是就清掉
+	local tag = o.version .. " " .. o.sha256
+	local have = 0
+	if trim(M.env.read(mark)) == tag and M.env.exists(img) then have = size_of() end
+	if have == 0 or have > o.size then
+		cleanup()
+		have = 0
+	end
+	local free_kb = tonumber(M.env.exec("df -k /tmp 2>/dev/null | awk 'NR==2 {print $4}'"):match("%d+") or "0")
+	if free_kb * 1024 < (o.size - have) * 1.2 + 16 * 1024 * 1024 then return "ota_space", false end
+
+	M.env.run("mkdir -p " .. M.OTA_DIR)
+	M.env.write(mark, tag)
+	if have < o.size then
+		local mb = math.floor(o.size / 1048576)
+		if have > 0 then
+			M.env.log("接着下载升级包 " .. o.version .. "（已有 " .. math.floor(have / 1048576) .. "MB，共 " .. mb .. "MB）")
+		else
+			M.env.log("开始下载升级包 " .. o.version .. "（" .. mb .. "MB）")
+		end
+		M.ota_busy("download")
+		local ok, why = M.download_big(base .. o.url, img)
+		if not ok then
+			-- 下了一半的留着，下次接着下
+			return why == "slow" and "ota_slow" or "ota_download", false
+		end
+	end
+	if not M.download(base .. o.sig, sig, 60) then return "ota_download", false end
+	if size_of() ~= o.size then
 		cleanup()
 		return "ota_download", false
 	end
@@ -1426,17 +1502,15 @@ function M.ota(o, base)
 		cleanup()
 		return "ota_image", false
 	end
-	-- 下载要几分钟：刷机前再看一眼家里有没有人开始用网
-	if M.busy(o.idle) then
-		cleanup()
-		return nil, false
-	end
+	-- 下载要几分钟：刷机前再看一眼家里有没有人开始用网。下好、验过的包留着，等没人用了直接刷
+	if M.busy(o.idle) then return nil, false end
 	-- 记下升级前的状态（随升级保留），新系统开机后对照着自检
 	local sok, snap = pcall(M.snapshot, M.read_json(M.STATE_FILE) or {})
 	M.write_json(M.UPGRADE_FILE, { build = M.build_id(), target = o.version, before = sok and snap or nil })
 	M.env.write(M.PLANNED_REBOOT, tostring(M.env.now()))
 	M.write_json(M.OTA_FILE, { version = o.version, tries = tries + 1, started = M.env.now() })
 	M.env.log("升级包校验通过，开始升级到 " .. o.version .. "（保留配置），路由器会自动重启")
+	M.ota_busy("flash")
 	M.env.upgrade(img)
 	return nil, true
 end
@@ -1895,7 +1969,8 @@ function M.run(opts)
 	end
 
 	local build, board = M.build_id(), M.board_name()
-	local err = M.check_last_upgrade(build) or M.last_error()
+	local ota_res = trim(M.env.read(M.OTA_RESULT)) -- 后台升级没成的原因
+	local err = M.check_last_upgrade(build) or (ota_res ~= "" and ota_res) or M.last_error()
 	local state = M.read_json(M.STATE_FILE) or {}
 	local ver = (type(state.version) == "string" and state.version:match("^%x*$")) and state.version or ""
 	local url = string.format("%s/v1/config?ver=%s&fw=%s&build=%s&agent=%s&board=%s&ts=%s&pw=%s&err=%s",
@@ -1932,6 +2007,9 @@ function M.run(opts)
 	if health.temp then
 		M.env.write(M.REPORTED_FILE, health.hot and "1" or "0")
 	end
+	-- 同步成功：记下时间（很久没成功会重启 Tailscale）；后台升级的结果报上去了就清掉
+	M.env.write(M.SYNC_OK_FILE, tostring(M.uptime() or 0))
+	if ota_res ~= "" and trim(M.env.read(M.OTA_RESULT)) == ota_res then M.env.remove(M.OTA_RESULT) end
 
 	local new_err = ""
 	local hok, res = pcall(M.handle, c, resp, state)
@@ -2034,27 +2112,58 @@ function M.run(opts)
 			M.env.log("升级信息不合格（" .. tostring(why) .. "），不升级")
 			if why == "board" then new_err = "ota_board" end
 		else
-			local code = M.ota(o, base)
-			if code then
-				M.env.log("这次没有升级：" .. code)
-				new_err = code
-			end
+			-- 下载、校验、刷机在后台另起进程做，不占着同步
+			M.write_json(M.OTA_OFFER, { o = o, base = base })
+			M.env.spawn_ota()
 		end
+	elseif M.env.exists(M.OTA_DIR .. "/for") and not M.lock_held(M.OTA_LOCK_DIR) then
+		-- 服务器不再发升级了：下了一半的包不留着占内存
+		M.env.run("rm -rf " .. M.OTA_DIR)
 	end
 	save_error(new_err)
 	return 0
 end
 
 -- 防止两份同时运行；锁目录里记 PID，进程已不在就当作残留锁清掉
-local function lock(dir, retried)
-	if M.env.run("mkdir " .. dir .. " 2>/dev/null") == 0 then
-		M.env.write(dir .. "/pid", tostring(M.env.exec("echo $PPID"):match("%d+") or ""))
-		return true
-	end
+-- 锁是个目录，里面记着占用它的进程号和开始时开机了多少秒
+local function lock_owner(dir)
 	local pid = (M.env.read(dir .. "/pid") or ""):match("%d+")
-	if not retried and pid and not M.env.read("/proc/" .. pid .. "/stat") then
-		M.env.run("rm -rf " .. dir)
-		return lock(dir, true)
+	local alive = pid ~= nil and M.env.read("/proc/" .. pid .. "/stat") ~= nil
+	return pid, alive, tonumber(trim(M.env.read(dir .. "/at")))
+end
+
+-- 有进程正占着这把锁
+function M.lock_held(dir)
+	local _, alive = lock_owner(dir)
+	return alive
+end
+
+-- 占着锁的进程已经不在了，或者占了太久（卡死了）：清掉。卡死的连同它起的下载一起结束，下次同步报 stuck。
+-- 返回 true 表示清掉了
+local function reap(dir, max_age, what)
+	local pid, alive, at = lock_owner(dir)
+	if not pid then return false end
+	if alive then
+		local up = M.uptime()
+		if not (max_age and at and up and up - at > max_age) then return false end
+		M.env.log((what or "任务") .. "卡住超过 " .. math.floor(max_age / 60) .. " 分钟，结束它重新来")
+		M.env.run("kt() { for c in $(pgrep -P \"$1\" 2>/dev/null); do kt \"$c\"; done; kill -9 \"$1\" 2>/dev/null; }; kt "
+			.. pid)
+		save_error("stuck")
+	end
+	M.env.run("rm -rf " .. dir)
+	return true
+end
+M.reap = reap
+
+local function lock(dir, max_age, what)
+	for _ = 1, 2 do
+		if M.env.run("mkdir " .. dir .. " 2>/dev/null") == 0 then
+			M.env.write(dir .. "/pid", tostring(M.env.exec("echo $PPID"):match("%d+") or ""))
+			M.env.write(dir .. "/at", tostring(M.uptime() or 0))
+			return true
+		end
+		if not reap(dir, max_age, what) then return false end
 	end
 	return false
 end
@@ -2065,7 +2174,7 @@ end
 
 -- 同步一次（拿到锁才做）；返回 run 的结果或 nil
 local function sync(opts)
-	if not lock(M.LOCK_DIR) then return nil end
+	if not lock(M.LOCK_DIR, M.LOCK_MAX.sync, "同步") then return nil end
 	local ok, err = pcall(M.run, opts)
 	unlock(M.LOCK_DIR)
 	if not ok then
@@ -2075,7 +2184,134 @@ local function sync(opts)
 	return err or 0
 end
 
--- 每分钟一次：超温状态变了且还没报给服务器就马上同步；再管屏幕
+-- 后台升级（fleet-agent --ota）：照同步时存下的升级信息下载、校验、刷机；没成的原因留给下次同步报
+function M.ota_run()
+	if not lock(M.OTA_LOCK_DIR, M.LOCK_MAX.ota, "升级") then return 0 end
+	local offer = M.read_json(M.OTA_OFFER)
+	local code, started
+	if offer and type(offer.o) == "table" and type(offer.base) == "string" then
+		local ok
+		ok, code, started = pcall(M.ota, offer.o, offer.base)
+		if not ok then
+			M.env.log("升级出错：" .. tostring(code))
+			code, started = "ota_error", false
+		end
+	end
+	if not started then M.ota_busy(nil) end
+	unlock(M.OTA_LOCK_DIR)
+	if code then
+		M.env.log("这次没有升级：" .. code)
+		M.env.write(M.OTA_RESULT, code)
+	end
+	return 0
+end
+
+-- 记下正在下载（download）还是正在写入（flash），指示灯马上跟着变；nil 表示结束了
+function M.ota_busy(kind)
+	if not kind then
+		M.env.remove(M.OTA_BUSY)
+		return
+	end
+	M.env.write(M.OTA_BUSY, kind .. " " .. tostring(M.uptime() or 0))
+	if read_conf(M.env.cursor()).led ~= "0" then pcall(M.led_apply, kind) end
+end
+
+-- 现在是不是在升级：下载要后台进程还在才算，写入从开始起算 15 分钟
+function M.ota_phase()
+	local kind, at = trim(M.env.read(M.OTA_BUSY)):match("^(%a+) (%d+)$")
+	if kind == "flash" and (M.uptime() or 0) - tonumber(at) < 900 then return "flash" end
+	if kind == "download" and M.lock_held(M.OTA_LOCK_DIR) then return "download" end
+	if kind then M.env.remove(M.OTA_BUSY) end
+	return nil
+end
+
+-- 宽带是不是真的通：有默认路由，并且 ping 得到国内的公共 DNS（两个里通一个就算）
+function M.net_ok()
+	if not M.wan_up() then return false end
+	return M.env.exec("for h in " .. table.concat(M.LOCAL_DNS, " ")
+		.. "; do ping -c 2 -W 2 $h >/dev/null 2>&1 && { echo ok; break; }; done"):match("ok") ~= nil
+end
+
+-- 指示灯该是哪种（M.LED_PATTERNS 的名字）。先看正在做的事，再看最要紧的问题
+function M.led_state(ctx)
+	if ctx.ota == "flash" or ctx.ota == "download" then return ctx.ota end
+	if ctx.hot then return "hot" end
+	if ctx.net == false then return "net" end
+	local st = ctx.status
+	if st == "expired" or st == "limited" or st == "disabled" then return "pay" end
+	if st ~= "active" or ctx.chain == "noip" then return "setup" end
+	if ctx.chain == "down" then return "chain" end
+	return "ok"
+end
+
+local function led_path(color)
+	return M.LED_DIR .. "/" .. color .. ":status"
+end
+
+-- 这个型号有没有红绿蓝三颗状态灯
+function M.led_supported()
+	for _, color in ipairs(M.LED_COLORS) do
+		if not M.env.exists(led_path(color) .. "/brightness") then return false end
+	end
+	return true
+end
+
+-- 灯现在是不是已经是这个样子（别的程序改过就不是了）
+function M.led_matches(name)
+	local p = M.LED_PATTERNS[name]
+	if not p then return false end
+	for i, color in ipairs(M.LED_COLORS) do
+		local blinking = (M.env.read(led_path(color) .. "/trigger") or ""):find("[timer]", 1, true) ~= nil
+		local on = (tonumber(trim(M.env.read(led_path(color) .. "/brightness"))) or 0) > 0
+		if p[i] == 1 and p[4] then
+			if not blinking then return false end
+		elseif blinking or on ~= (p[i] == 1) then
+			return false
+		end
+	end
+	return true
+end
+
+-- 把灯设成这个样子；这个型号没有这三颗灯就什么都不做
+function M.led_apply(name)
+	local p = M.LED_PATTERNS[name]
+	if not p or not M.led_supported() then return false end
+	local cmds = {}
+	for i, color in ipairs(M.LED_COLORS) do
+		local dir = led_path(color)
+		if p[i] == 1 and p[4] then
+			cmds[#cmds + 1] = string.format("echo timer > %s/trigger; echo %d > %s/delay_on; echo %d > %s/delay_off",
+				dir, p[4], dir, p[4], dir)
+		else
+			cmds[#cmds + 1] = string.format("echo none > %s/trigger; echo %d > %s/brightness", dir, p[i], dir)
+		end
+	end
+	M.env.run("{ " .. table.concat(cmds, "; ") .. "; } 2>/dev/null")
+	return true
+end
+
+-- 每分钟：算出该是什么灯，不一样才改
+function M.led_tick(ctx)
+	if not M.led_supported() then return nil end
+	local name = M.led_state(ctx)
+	if not M.led_matches(name) then M.led_apply(name) end
+	return name
+end
+
+-- 宽带是通的，却一个小时没同步成功：重启 Tailscale（3 小时最多一次）。服务器那边出问题时重启也没坏处
+function M.heal_tailscale(net_ok)
+	local up = M.uptime()
+	if not net_ok or not up or up < 3600 then return false end
+	if up - (tonumber(trim(M.env.read(M.SYNC_OK_FILE))) or 0) < 3600 then return false end
+	local last = tonumber(trim(M.env.read(M.TS_RESTART_STAMP)))
+	if last and up - last < 3 * 3600 then return false end
+	M.env.write(M.TS_RESTART_STAMP, tostring(up))
+	M.env.log("宽带是通的，但一个小时没同步成功：重启 Tailscale")
+	M.env.restart_tailscale()
+	return true
+end
+
+-- 每分钟一次：超温状态变了且还没报给服务器就马上同步；再管屏幕和指示灯
 function M.health_run()
 	local c = M.env.cursor()
 	local conf = read_conf(c)
@@ -2135,6 +2371,17 @@ function M.health_run()
 	M.ensure_setup_redirect(c, lan_ip)
 	-- 探测域名解析改了：dnsmasq 重启一次才生效
 	if M.ensure_portal_dns(c, lan_ip) then M.env.restart_dnsmasq() end
+	-- 底部指示灯、管理通道自愈（出错不能影响屏幕）
+	if fleet_on then
+		local lok, lerr = pcall(function()
+			local net = M.net_ok()
+			if conf.led ~= "0" then
+				M.led_tick({ ota = M.ota_phase(), hot = health.hot, net = net, status = state.status, chain = state.chain })
+			end
+			M.heal_tailscale(net)
+		end)
+		if not lok then M.env.log("指示灯出错：" .. tostring(lerr)) end
+	end
 	M.screen_tick(M.env.cursor(), {
 		ts = ts, ts_up = ts_up, wan_up = M.wan_up(), threshold = threshold,
 		status = state.status, notice = M.clean_notice(state.notice),
@@ -2424,6 +2671,7 @@ function M.main(argv)
 		if a == "--proxy-init" then opts.proxy_init = true end
 		if a == "--wifi-init" then opts.wifi_init = true end
 		if a == "--status" then opts.status = true end
+		if a == "--ota" then opts.ota = true end
 	end
 	-- /etc/fleet 里有节点的 UUID：只有 root 能进
 	M.env.run("mkdir -p /etc/fleet /tmp/fleet && chmod 700 /etc/fleet")
@@ -2436,8 +2684,12 @@ function M.main(argv)
 		M.wifi_init(M.env.cursor())
 		return 0
 	end
+	if opts.ota then return M.ota_run() end
 	if opts.health then
-		if not lock(M.HEALTH_LOCK_DIR) then return 0 end
+		-- 顺带看一眼：同步或后台升级卡死了就结束掉
+		reap(M.LOCK_DIR, M.LOCK_MAX.sync, "同步")
+		reap(M.OTA_LOCK_DIR, M.LOCK_MAX.ota, "升级")
+		if not lock(M.HEALTH_LOCK_DIR, M.LOCK_MAX.health, "每分钟检查") then return 0 end
 		local ok, err = pcall(M.health_run)
 		unlock(M.HEALTH_LOCK_DIR)
 		if not ok then
@@ -2446,6 +2698,7 @@ function M.main(argv)
 		end
 		return err or 0
 	end
+	reap(M.HEALTH_LOCK_DIR, M.LOCK_MAX.health, "每分钟检查")
 	return sync(opts) or 0
 end
 
