@@ -11,7 +11,8 @@ h1{font-size:22px;margin:4px 0 2px}h2{font-size:17px;margin:0 0 8px}.muted{color
 .row span:last-child{text-align:right}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
 button{font:inherit;padding:9px 16px;border-radius:9px;border:1px solid var(--acc);background:var(--acc);color:#fff;cursor:pointer;margin:6px 6px 0 0}
 button.plain{background:transparent;color:inherit;border-color:var(--line)}button:disabled{opacity:.5}
-input,select{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;width:100%;margin:4px 0 8px;background:transparent;color:inherit}
+input,select,textarea{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;width:100%;margin:4px 0 8px;background:transparent;color:inherit}
+textarea{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;word-break:break-all;resize:none}h3{font-size:15px;margin:14px 0 4px}
 label.radio{display:inline-flex;align-items:center;gap:4px;margin-right:14px}label.radio input{width:auto;margin:0}
 .qrs{display:flex;flex-wrap:wrap;gap:14px;justify-content:center}.qr{text-align:center}
 .qr img{width:200px;height:200px;object-fit:contain;border:1px solid var(--line);border-radius:10px;background:#fff}
@@ -81,6 +82,22 @@ label.radio{display:inline-flex;align-items:center;gap:4px;margin-right:14px}lab
 <label for="pw-new" class="small muted">新的管理密码（8 到 63 位）</label><input id="pw-new" type="password" maxlength="63" autocomplete="new-password">
 <label for="pw-new2" class="small muted">再输一遍新的管理密码</label><input id="pw-new2" type="password" maxlength="63" autocomplete="new-password">
 <button id="pwsave">修改管理密码</button><div class="msg" id="pwmsg"></div>
+</div>
+
+<div class="card hide" id="helpcard"><h2>连不上客服时用</h2>
+<div class="small muted">平时用不到。只有上面“管理通道”一直显示没连上、客服让你操作时才用。</div>
+<h3>登记码</h3>
+<div class="small muted">客服给你一串登记码，填在这里，路由器会重新向客服的系统登记，一般一两分钟连上。</div>
+<input id="en-code" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="客服给的登记码">
+<button id="ensave">提交登记码</button><div class="msg" id="enmsg"></div>
+<h3>远程协助</h3>
+<div class="small muted">点开始以后，下面会出现一串地址。把它整串复制发给客服，客服就能临时连进这台路由器帮你检查。半小时后自动关闭，也可以随时点停止；每次的地址都不一样，关了就作废。只发给客服，不要发给别人。</div>
+<div id="as-off"><button id="asstart">开始远程协助</button></div>
+<div id="as-on" class="hide">
+<textarea id="as-addr" readonly rows="4" placeholder="正在建立通道，稍等十几秒…"></textarea>
+<button id="ascopy">复制这串地址</button><button id="asstop" class="plain">停止远程协助</button>
+<div class="small muted" id="as-left"></div></div>
+<div class="msg" id="asmsg"></div>
 </div>
 
 <div class="card hide" id="upcard"><h2>手动升级</h2>
@@ -170,7 +187,7 @@ async function paid(ch,btn){
   if(r.ok)$("paymsg").textContent=r.body.repeated?"刚才已经通知过了，请耐心等一下。":"已通知客服。确认收款后 1 分钟内自动恢复，不用一直点。";
   else $("paymsg").textContent=r.body.error==="no_tailscale"?"路由器现在连不上服务器：先确认宽带能上网，或者直接联系客服并报设备码。":"通知没发出去，请稍后再试，或者直接联系客服。";
 }
-function showLogin(on){$("logincard").classList.toggle("hide",!on);for(const id of["wancard","wificard","passcard","upcard"]){$(id).classList.toggle("hide",on)}if(on)$("wancard").dataset.on=""}
+function showLogin(on){$("logincard").classList.toggle("hide",!on);for(const id of["wancard","wificard","passcard","helpcard","upcard"]){$(id).classList.toggle("hide",on)}if(on)$("wancard").dataset.on=""}
 async function showSettings(){
   showLogin(false);$("wancard").dataset.on="1";
   const r=await api("wan");if(!r.ok)return;const w=r.body;
@@ -179,6 +196,7 @@ async function showSettings(){
   $("st-ip").value=w.ipaddr||"";$("st-mask").value=w.netmask||"";$("st-gw").value=w.gateway||"";$("st-dns").value=(w.dns||[]).join(" ");
   protoChanged();
   const f=await api("wifi");if(f.ok){$("wf-ssid").value=f.body.ssid||"";$("wf-key").value=""}
+  loadAssist();
 }
 function proto(){const el=document.querySelector("input[name=proto]:checked");return el?el.value:""}
 function protoChanged(){$("f-pppoe").classList.toggle("hide",proto()!=="pppoe");$("f-static").classList.toggle("hide",proto()!=="static")}
@@ -188,6 +206,40 @@ $("loginbtn").onclick=async()=>{
   if(r.ok){setToken(r.body.token);$("loginmsg").textContent="";showSettings();return}
   $("loginmsg").className="msg bad";
   $("loginmsg").textContent=r.body.error==="locked"?"输错太多次，"+Math.ceil((r.body.wait||600)/60)+" 分钟后再试":r.body.error==="no_password"?"这台路由器还没设置密码，请联系客服":"密码不对";
+};
+let asTimer=null;
+function renderAssist(v){
+  const m=$("asmsg");
+  if(!v.available){$("as-off").classList.remove("hide");$("as-on").classList.add("hide");$("asstart").disabled=true;m.className="msg";m.textContent="这个固件没带远程协助。";return}
+  $("asstart").disabled=false;
+  $("as-off").classList.toggle("hide",!!v.running);$("as-on").classList.toggle("hide",!v.running);
+  if(v.running){
+    $("as-addr").value=v.address||"";$("ascopy").disabled=!v.address;
+    $("as-left").textContent=v.left!=null?"还有大约 "+Math.max(1,Math.ceil(v.left/60))+" 分钟自动关闭":"";
+    m.textContent="";
+  }else{$("as-addr").value="";if(v.note){m.className="msg bad";m.textContent="通道没建起来："+v.note}}
+  clearTimeout(asTimer);
+  if(v.running)asTimer=setTimeout(loadAssist,v.address?20000:2500);
+}
+async function loadAssist(){const r=await api("assist");if(r.ok)renderAssist(r.body)}
+$("asstart").onclick=async()=>{
+  $("asstart").disabled=true;$("asmsg").textContent="";
+  const r=await api("assist",{json:{}});$("asstart").disabled=false;
+  if(r.ok)renderAssist(r.body);else{$("asmsg").className="msg bad";$("asmsg").textContent=r.body.message||"没开起来"}
+};
+$("asstop").onclick=async()=>{const r=await api("assist",{json:{stop:true}});if(r.ok)renderAssist(r.body)};
+$("ascopy").onclick=async()=>{
+  const t=$("as-addr");t.focus();t.select();let ok=false;
+  try{await navigator.clipboard.writeText(t.value);ok=true}catch(e){try{ok=document.execCommand("copy")}catch(e2){}}
+  $("asmsg").className=ok?"msg ok":"msg";$("asmsg").textContent=ok?"已复制，发给客服。":"没法自动复制，请长按上面那串地址手动复制。";
+};
+$("ensave").onclick=async()=>{
+  const code=$("en-code").value.replace(/\s/g,"");const m=$("enmsg");
+  if(code.length<16){m.className="msg bad";m.textContent="登记码太短了，请整串填进来";return}
+  $("ensave").disabled=true;
+  const r=await api("enroll",{json:{code:code}});$("ensave").disabled=false;
+  if(r.ok){m.className="msg ok";m.textContent="已提交，正在登记。等一两分钟，看上面“管理通道”是不是变成正常；没变请联系客服。";$("en-code").value=""}
+  else{m.className="msg bad";m.textContent=r.body.message||"没提交成功"}
 };
 $("wfsave").onclick=async()=>{
   const ssid=$("wf-ssid").value.trim(),key=$("wf-key").value;const m=$("wfmsg");

@@ -214,6 +214,8 @@ jobs:
 
           $GITHUB_WORKSPACE/Scripts/Tailscale.sh
           $GITHUB_WORKSPACE/Scripts/Fleet.sh
+          # 远程协助用的 tailcat：从源码编译后放进固件（说明见 Scripts/Tailcat.sh）
+          $GITHUB_WORKSPACE/Scripts/Tailcat.sh
           if [ -n "$WIFI_SEED" ]; then echo "WRT_SEED=是（每台固定，恢复出厂不变）" >> $GITHUB_ENV; else echo "WRT_SEED=否（恢复出厂会随机换）" >> $GITHUB_ENV; fi
 
           if [[ "${WRT_CONFIG,,}" == *"test"* ]]; then

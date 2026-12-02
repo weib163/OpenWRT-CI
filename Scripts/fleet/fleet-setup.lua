@@ -26,6 +26,16 @@ M.SESSIONS = M.STATE_DIR .. "/sessions.json"
 M.FAILS = M.STATE_DIR .. "/fails.json"
 M.PAID_STAMP = M.STATE_DIR .. "/paid.stamp"
 M.PASS_FILE = "/etc/fleet/setup-pass"
+-- 登记码（1.4.8）：管理通道一直连不上（多半是固件里带的登记密钥失效了）时，客服在服务器上生成一个一次性的
+-- 登记码念给客户，客户在这个页面填进去，路由器用它重新登记
+M.ENROLL_KEY_FILE = "/etc/ts-authkey"
+-- 远程协助（1.4.8）：管理通道连不上、客服又要进路由器查问题时，客户在这个页面点“开始远程协助”：
+-- 路由器用 tailcat 临时开一条加密通道（只通到本机的后台 80、网页终端 7681、SSH 22，进去照样要 root 密码），
+-- 页面显示一串地址，客户发给客服。半小时自动关，每次的地址都是新的，关了就作废。
+M.ASSIST_BIN = "/usr/bin/tailcat"
+M.ASSIST_DIR = "/tmp/fleet/assist"
+M.ASSIST_SECONDS = 1800
+M.ASSIST_PORTS = "80,7681,22"
 M.UPGRADE_DIR = "/tmp/fleet-manual"
 M.SESSION_IDLE = 1800
 M.MAX_SESSIONS = 8
@@ -153,6 +163,80 @@ function M.set_password(old, new)
 	if not agent.env.write(M.PASS_FILE, salt .. ":" .. hash .. "\n") then return nil, "没改成，再试一次" end
 	agent.env.run("chmod 600 " .. M.PASS_FILE)
 	agent.env.log("客户在上网设置页改了管理密码")
+	return true
+end
+
+-- ------------------------------------------------------------ 登记码
+-- 返回 true 或 nil, 原因
+function M.enroll(code)
+	if type(code) ~= "string" then return nil, "请填登记码" end
+	code = code:gsub("%s", "")
+	if #code < 16 or #code > 200 or not code:match("^[%w_%-]+$") then
+		return nil, "登记码不对：应该是客服给的一串英文字母和数字，中间没有空格"
+	end
+	local st = agent.status_info()
+	if st.ts_up then return nil, "管理通道是正常的，不需要登记码" end
+	if not st.wan_up then return nil, "宽带还没连上，先把宽带接通再填登记码" end
+	if not agent.env.write(M.ENROLL_KEY_FILE, code) then return nil, "没保存成功，再试一次" end
+	agent.env.run("chmod 600 " .. M.ENROLL_KEY_FILE)
+	agent.env.run("/usr/bin/ts-autologin.sh --enroll >/dev/null 2>&1 &")
+	agent.env.log("客户在上网设置页填了登记码，正在重新登记")
+	return true
+end
+
+-- ------------------------------------------------------------ 远程协助
+local function assist_pid()
+	local pid = (agent.env.read(M.ASSIST_DIR .. "/pid") or ""):match("^(%d+)")
+	if pid and (agent.env.read("/proc/" .. pid .. "/cmdline") or ""):find("tailcat", 1, true) then return pid end
+	return nil
+end
+
+function M.assist_view()
+	local view = { available = agent.env.exists(M.ASSIST_BIN) and true or false, running = false }
+	local pid = assist_pid()
+	local log = agent.env.read(M.ASSIST_DIR .. "/log") or ""
+	if pid then
+		view.running = true
+		view.address = log:match("Server listening with new address: (tc[%w_%-]+)")
+		local started = tonumber((agent.env.read(M.ASSIST_DIR .. "/started") or ""):match("^(%d+)"))
+		local up = agent.uptime()
+		if started and up then view.left = math.max(0, M.ASSIST_SECONDS - (up - started)) end
+	elseif log ~= "" then
+		-- 没起来或者已经退出：把最后一行说明带给页面（不含地址）
+		local last
+		for line in log:gmatch("[^\n]+") do
+			if not line:find("tc" .. ("[%w_%-]"):rep(30)) then last = line end
+		end
+		view.note = last and last:sub(1, 200) or nil
+	end
+	return view
+end
+
+function M.assist_stop()
+	local pid = assist_pid()
+	if pid then agent.env.run("kill " .. pid .. " 2>/dev/null") end
+	agent.env.run("rm -f " .. M.ASSIST_DIR .. "/pid " .. M.ASSIST_DIR .. "/log " .. M.ASSIST_DIR .. "/started")
+	if pid then agent.env.log("远程协助已关闭") end
+	return true
+end
+
+-- 返回 true 或 nil, 原因
+function M.assist_start()
+	if not agent.env.exists(M.ASSIST_BIN) then return nil, "这个固件没带远程协助" end
+	if assist_pid() then return true end
+	local c = agent.env.cursor()
+	local env = "HOME=" .. M.ASSIST_DIR
+	-- 默认用 tailcat 官方的中继；国内连不上的话在路由器上设自己的中继表：
+	--   uci set fleet.main.assist_derpmap=https://… && uci commit fleet
+	local map = c:get("fleet", "main", "assist_derpmap")
+	if map and map:match("^https://[%w%.%-_/:%%?=&]+$") then env = env .. " TAILCAT_DERPMAP_URL=" .. shell_quote(map) end
+	local d = M.ASSIST_DIR
+	agent.env.run("mkdir -p " .. d .. " && chmod 700 " .. d .. " && rm -f " .. d .. "/log " .. d .. "/pid"
+		.. " && cut -d. -f1 /proc/uptime > " .. d .. "/started"
+		.. " && ( " .. env .. " " .. M.ASSIST_BIN .. " --key=new serve " .. M.ASSIST_PORTS .. " >" .. d .. "/log 2>&1 &"
+		.. " P=$!; echo $P > " .. d .. "/pid; sleep " .. M.ASSIST_SECONDS
+		.. "; grep -q tailcat /proc/$P/cmdline 2>/dev/null && kill $P ) </dev/null >/dev/null 2>&1 &")
+	agent.env.log("客户在上网设置页开了远程协助（半小时自动关）")
 	return true
 end
 
@@ -493,6 +577,11 @@ function M.handle(req)
 		return 200, M.wan_view()
 	end
 
+	if req.method == "GET" and action == "assist" then
+		if not authed then return 401, { error = "login" } end
+		return 200, M.assist_view()
+	end
+
 	if req.method == "GET" and action == "wifi" then
 		if not authed then return 401, { error = "login" } end
 		-- 只给名字：密码不回显（客户自己知道；忘了就改一个新的）
@@ -529,6 +618,18 @@ function M.handle(req)
 		local ok, why = agent.wifi_set(agent.env.cursor(), body.ssid, body.key)
 		if not ok then return 400, { error = "wifi", message = why } end
 		return 200, { ok = true }
+	elseif action == "enroll" then
+		local ok, why = M.enroll(body.code)
+		if not ok then return 400, { error = "enroll", message = why } end
+		return 200, { ok = true }
+	elseif action == "assist" then
+		if body.stop then
+			M.assist_stop()
+			return 200, M.assist_view()
+		end
+		local ok, why = M.assist_start()
+		if not ok then return 400, { error = "assist", message = why } end
+		return 200, M.assist_view()
 	elseif action == "password" then
 		local ok, why = M.set_password(body.old, body.new)
 		if not ok then return 400, { error = "password", message = why } end
@@ -552,7 +653,15 @@ local REASONS = { [200] = "OK", [204] = "No Content", [302] = "Found", [400] = "
 -- 返回 code, body, raw：raw 有值时 cgi() 用 respond_raw 回非 JSON 响应。
 function M.probe(req)
 	local status, ctype, body = agent.probe_response(req.host)
-	if not status then return 404, { error = "not_found" } end
+	if not status then
+		-- 打开的是路由器自己的地址、但没有这个页面（比如以前收藏的完整后台地址）：回到上网设置页，不给一行看不懂的代码
+		local lan = M.lan_ip(agent.env.cursor())
+		local host = tostring(req.host or ""):gsub(":%d+$", "")
+		if lan and host == lan and req.method == "GET" then
+			return 302, {}, { location = "http://" .. lan .. "/" }
+		end
+		return 404, { error = "not_found" }
+	end
 	if agent.portal_due(req.remote) then
 		agent.record_portal(req.remote, "shown")
 		local lan = M.lan_ip(agent.env.cursor())

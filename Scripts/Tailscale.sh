@@ -48,8 +48,12 @@ cat > "$FILES_DIR/usr/bin/ts-autologin.sh" <<'EOF'
 # 开机后自动登录；登录成功就删掉密钥文件并关闭自己，失败则下次开机再试。
 # --recover：Tailscale 要求重新登录时由 fleet-agent 调用（比如服务器重装过）。
 #   密钥文件已经删掉的话，用只读分区里固件自带的那份；只试几次，不关闭开机自启（本来就关了）。
+# --enroll：客户在上网设置页输了客服给的登记码（一次性的预授权密钥，已写进 /etc/ts-authkey）：
+#   用它重新登记，只试几次；成不成都把登记码删掉，不留在路由器上。
 RECOVER=0
+ENROLL=0
 [ "${1:-}" = "--recover" ] && RECOVER=1
+[ "${1:-}" = "--enroll" ] && ENROLL=1
 KEY_FILE=/etc/ts-authkey
 SERVER_FILE=/etc/ts-loginserver
 if [ ! -s "$KEY_FILE" ] && [ "$RECOVER" = 1 ] && [ -s /rom/etc/ts-authkey ]; then
@@ -84,6 +88,7 @@ current_server() {
 
 LIMIT=240
 [ "$RECOVER" = 1 ] && LIMIT=5
+[ "$ENROLL" = 1 ] && LIMIT=6
 i=0
 while [ $i -lt $LIMIT ]; do
 	i=$((i + 1))
@@ -98,7 +103,9 @@ while [ $i -lt $LIMIT ]; do
 	EXTRA=""
 	# 恢复登录时已有旧设置，带 --reset 免得 tailscale up 因为参数不一致拒绝执行
 	[ "$RECOVER" = 1 ] && EXTRA="--reset"
-	if tailscale status >/dev/null 2>&1; then
+	# 用登记码时不管现在是什么状态，都按新码重新登记
+	[ "$ENROLL" = 1 ] && EXTRA="--reset --force-reauth"
+	if [ "$ENROLL" = 0 ] && tailscale status >/dev/null 2>&1; then
 		if [ -z "$WANT_SERVER" ] || [ "$(current_server)" = "$WANT_SERVER" ]; then
 			finish "already logged in"
 		fi
@@ -120,7 +127,10 @@ while [ $i -lt $LIMIT ]; do
 	fi
 	sleep 30
 done
-if [ "$RECOVER" = 1 ]; then
+if [ "$ENROLL" = 1 ]; then
+	rm -f /etc/ts-authkey
+	logger -t ts-autologin "enroll code did not work"
+elif [ "$RECOVER" = 1 ]; then
 	logger -t ts-autologin "recover failed, fleet-agent will retry in an hour"
 else
 	logger -t ts-autologin "gave up for this boot, will retry next boot"
