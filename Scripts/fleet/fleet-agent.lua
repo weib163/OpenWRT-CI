@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.8"
+M.VERSION = "1.4.9"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -355,7 +355,24 @@ function M.validate_pay(p)
 		if not size or size < 1 or size > 1048576 then return nil, "files.size" end
 		files[#files + 1] = { name = name, sha256 = sha:lower(), size = math.floor(size) }
 	end
-	return { version = version:lower(), text = text or "", contact = contact or "", files = files }
+	-- 价格表（1.4.9 起；服务器没开“给客户看价格”就没有这一项）：套餐编号、名字、每期多少分、一期多少天。
+	-- 只是拿来在登录页上显示、让客户点选，不影响别的；格式不对就整项不要，不让它卡住同步
+	local prices = {}
+	if type(p.prices) == "table" and #p.prices <= 12 then
+		for _, x in ipairs(p.prices) do
+			local id, pname = type(x) == "table" and str(x.id), type(x) == "table" and str(x.name)
+			local fen, days = type(x) == "table" and tonumber(x.fen), type(x) == "table" and tonumber(x.days)
+			if id and #id <= 32 and id:match("^[a-z0-9][a-z0-9_%-]*$") and pname and #pname >= 1 and #pname <= 120
+				and not pname:find("[%z\1-\31\127]") and fen and fen >= 1 and fen <= 10000000 and fen == math.floor(fen)
+				and days and days >= 1 and days <= 3660 and days == math.floor(days) then
+				prices[#prices + 1] = { id = id, name = pname, fen = fen, days = days }
+			else
+				prices = {}
+				break
+			end
+		end
+	end
+	return { version = version:lower(), text = text or "", contact = contact or "", files = files, prices = prices }
 end
 
 -- 客服网站：地址（https://kf.域名/?d=设备码）和这台的二维码图片（另外下载，按 sha256 核对）
@@ -1465,8 +1482,10 @@ function M.sync_pay(base, pay)
 			M.env.remove(M.PAY_DIR .. "/" .. old)
 		end
 	end
+	local prices = array()
+	for _, x in ipairs(pay and pay.prices or {}) do prices[#prices + 1] = x end
 	M.write_json(info_path, { version = want_version, text = pay and pay.text or "", contact = pay and pay.contact or "",
-		files = list })
+		files = list, prices = prices })
 	return true
 end
 
@@ -2715,9 +2734,11 @@ local function tailscale_status()
 	return ok and type(v) == "table" and v or nil
 end
 
--- 客户在“上网设置”页点了“我已付款”：告诉下发服务器（管理页出现待确认，并推送提醒）。返回 true 或 nil, 原因
-function M.paid(channel)
+-- 客户在登录页点了“我已付款”：告诉下发服务器（管理页出现待确认，并推送提醒）。返回 true 或 nil, 原因
+-- plan：客户在页面上选的套餐编号（没选、格式不对就不带）
+function M.paid(channel, plan)
 	if channel ~= "wechat" and channel ~= "alipay" then channel = "" end
+	if type(plan) ~= "string" or #plan > 32 or not plan:match("^[a-z0-9][a-z0-9_%-]*$") then plan = nil end
 	local c = M.env.cursor()
 	local conf = read_conf(c)
 	if conf.enabled ~= "1" then return nil, "disabled" end
@@ -2725,7 +2746,7 @@ function M.paid(channel)
 	if not ts or ts.BackendState ~= "Running" then return nil, "no_tailscale" end
 	local base = M.server_base(conf, ts)
 	if not base then return nil, "no_server" end
-	local body = M.fetch(base .. "/v1/paid", 10, "ch=" .. channel)
+	local body = M.fetch(base .. "/v1/paid", 10, "ch=" .. channel .. (plan and ("&plan=" .. plan) or ""))
 	local ok, v = pcall(json().parse, body or "")
 	if ok and type(v) == "table" and v.ok == true then return true end
 	return nil, "server"
@@ -2891,6 +2912,12 @@ function M.status_info()
 	for _, name in ipairs((pay and type(pay.files) == "table") and pay.files or {}) do
 		if type(name) == "string" and name:match("^[%w_%-]+%.[pj][np]g$") then files[#files + 1] = name end
 	end
+	local prices = array()
+	for _, x in ipairs((pay and type(pay.prices) == "table") and pay.prices or {}) do
+		if type(x) == "table" and type(x.id) == "string" and type(x.name) == "string" and tonumber(x.fen) and tonumber(x.days) then
+			prices[#prices + 1] = { id = x.id, name = x.name, fen = tonumber(x.fen), days = tonumber(x.days) }
+		end
+	end
 	return {
 		device = M.screen_id(ts) or "",
 		firmware = M.firmware_version(),
@@ -2909,6 +2936,7 @@ function M.status_info()
 			and support.url or "",
 		pay_files = files,
 		pay_version = (pay and type(pay.version) == "string") and pay.version or "",
+		prices = prices,
 	}
 end
 

@@ -111,6 +111,7 @@ class LoginTests(unittest.TestCase):
         self.assertEqual((res["status"], res["expire_at"], res["tz"], res["tz_zone"], res["logged_in"], res["wan_proto"]),
                          ("expired", 1798761600, "UTC-8", "America/Los_Angeles", False, "dhcp"))
         self.assertEqual((res["pay_files"], res["pay_text"]), (["wechat.png"], "月付 99"))  # 不合格的文件名不给
+        self.assertFalse(res["prices"])  # 没有价格表：空的
         self.assertNotIn(WIFI_KEY, json.dumps(res))
 
     def test_wrong_password_locks_after_five_tries(self):
@@ -233,6 +234,13 @@ class PaidTests(unittest.TestCase):
         self.h.a.now += 121
         self.h.call("paid", body={"channel": "wechat"})
         self.assertEqual(len(self.posts), 2)
+        # 页面上选了套餐：跟着付款方式一起报给服务器
+        self.h.a.now += 121
+        self.h.call("paid", body={"channel": "wechat", "plan": "home-m"})
+        self.assertIn("--post-data='ch=wechat&plan=home-m'", self.posts[2])
+        self.h.a.now += 121
+        self.h.call("paid", body={"channel": "wechat", "plan": {"x": 1}})
+        self.assertIn("--post-data='ch=wechat'", self.posts[3])
 
     def test_paid_when_management_is_down(self):
         self.h.a.exec_map["tailscale status --json"] = json.dumps({"BackendState": "Stopped"})

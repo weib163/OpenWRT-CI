@@ -1,112 +1,222 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>上网设置</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer"><title>路由器</title>
+<link rel="icon" href="data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3crect width='16' height='16' rx='3'/%3e%3cg fill='%23ffb100'%3e%3ccircle cx='4' cy='4' r='1.2'/%3e%3ccircle cx='8' cy='4' r='1.2'/%3e%3ccircle cx='12' cy='4' r='1.2'/%3e%3ccircle cx='4' cy='8' r='1.2'/%3e%3ccircle cx='8' cy='8' r='1.2'/%3e%3ccircle cx='12' cy='8' r='1.2'/%3e%3ccircle cx='4' cy='12' r='1.2'/%3e%3ccircle cx='8' cy='12' r='1.2'/%3e%3ccircle cx='12' cy='12' r='1.2'/%3e%3c/g%3e%3c/svg%3e">
 <style>
-:root{color-scheme:light dark;--line:#d0d4dc;--muted:#6b7280;--ok:#15803d;--warn:#b45309;--bad:#b91c1c;--acc:#2563eb}
-*{box-sizing:border-box}body{font:16px/1.55 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0 auto;padding:12px;max-width:560px}
-h1{font-size:22px;margin:4px 0 2px}h2{font-size:17px;margin:0 0 8px}.muted{color:var(--muted)}.small{font-size:13px}
-.card{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:12px 0}
-.code{font-size:26px;font-weight:700;letter-spacing:3px}
-.row{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px dashed var(--line)}.row:last-child{border-bottom:0}
-.row span:last-child{text-align:right}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
-button{font:inherit;padding:9px 16px;border-radius:9px;border:1px solid var(--acc);background:var(--acc);color:#fff;cursor:pointer;margin:6px 6px 0 0}
-button.plain{background:transparent;color:inherit;border-color:var(--line)}button:disabled{opacity:.5}
-input,select,textarea{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;width:100%;margin:4px 0 8px;background:transparent;color:inherit}
-textarea{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;word-break:break-all;resize:none}h3{font-size:15px;margin:14px 0 4px}
-label.radio{display:inline-flex;align-items:center;gap:4px;margin-right:14px}label.radio input{width:auto;margin:0}
-.qrs{display:flex;flex-wrap:wrap;gap:14px;justify-content:center}.qr{text-align:center}
-.qr img{width:200px;height:200px;object-fit:contain;border:1px solid var(--line);border-radius:10px;background:#fff}
-.paytext{white-space:pre-wrap;margin:8px 0}.note{background:rgba(180,83,9,.12);border-radius:8px;padding:8px 10px;margin:8px 0}
-.msg{margin-top:8px;font-weight:600}.hide{display:none}
+/* 路由器登录页（家里打开 192.168.10.1）。风格参考 shadcn/ui：白底、浅灰细边框、黑色主按钮、小圆角，颜色只表示状态。
+   顶上的设备码牌照路由器屏幕的样子（黑底琥珀点阵）：客户在屏幕上看到的编号和这里是同一个样子。
+   样式是自己写的；没网也要能打开，所以不从外面加载任何字体、图片、脚本。 */
+:root{--bg:#fafafa;--card:#fff;--soft:#f4f4f5;--line:#e4e4e7;--line2:#d4d4d8;--fg:#09090b;--fg2:#3f3f46;--mut:#71717a;
+  --pri:#18181b;--pri-fg:#fafafa;--ring:#a1a1aa;--ok:#15803d;--okf:#16a34a;--ok-bg:#f0fdf4;--warn:#b45309;--warnf:#f59e0b;--warn-bg:#fffbeb;
+  --bad:#dc2626;--bad-bg:#fef2f2;--r:12px;--shadow:0 1px 2px rgba(9,9,11,.05);color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#09090b;--card:#111113;--soft:#1f1f23;--line:#27272a;--line2:#3f3f46;--fg:#fafafa;--fg2:#d4d4d8;--mut:#a1a1aa;
+  --pri:#fafafa;--pri-fg:#18181b;--ring:#71717a;--ok:#4ade80;--okf:#22c55e;--ok-bg:rgba(34,197,94,.12);--warn:#fbbf24;--warn-bg:rgba(245,158,11,.13);
+  --bad:#f87171;--bad-bg:rgba(239,68,68,.14);--shadow:none;color-scheme:dark}}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,-apple-system,"Segoe UI","PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei",sans-serif;
+  font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+.wrap{max-width:560px;margin:0 auto;padding:20px 14px calc(28px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:14px}
+h1,h2,h3,p{margin:0}
+.hide{display:none!important}
+.mut{color:var(--mut)}.small{font-size:13px}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.mono{font-family:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;letter-spacing:.08em}
+
+/* 顶上：设备码牌 + 一句话状态 */
+.hero{display:flex;align-items:center;gap:14px;padding:4px 2px 2px}
+.plate{flex:none;font:700 27px/1 ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;letter-spacing:.16em;color:#ffb100;
+  background:#0b0b0b radial-gradient(circle,rgba(255,255,255,.08) .8px,transparent 1px) 0 0/3px 3px;padding:14px 10px 14px 15px;border-radius:10px;
+  text-shadow:0 0 8px rgba(255,177,0,.55);min-width:152px;text-align:center}
+.hero h1{font-size:20px;font-weight:600;letter-spacing:-.01em;line-height:1.3;display:flex;align-items:center;gap:8px}
+.hero h1::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--line2);flex:none}
+.hero.t-ok h1::before{background:var(--okf);box-shadow:0 0 0 4px color-mix(in srgb,var(--okf) 20%,transparent)}
+.hero.t-warn h1::before{background:var(--warnf);box-shadow:0 0 0 4px color-mix(in srgb,var(--warnf) 22%,transparent)}
+.hero.t-bad h1::before{background:var(--bad);box-shadow:0 0 0 4px color-mix(in srgb,var(--bad) 20%,transparent)}
+.hero.t-bad h1{color:var(--bad)}
+.hero p{font-size:13px;color:var(--mut);margin-top:3px;line-height:1.5}
+
+/* 卡片 */
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);padding:16px}
+.card>h2,.card-h h2{font-size:16px;font-weight:600;letter-spacing:-.01em}
+.card-h{display:flex;align-items:center;gap:8px;margin-bottom:2px}
+.card>h2+.small,.card-h+.small{margin-top:3px}
+.tag{font-size:12px;font-weight:500;padding:2px 9px;border-radius:999px;background:var(--soft);color:var(--fg2);white-space:nowrap}
+.tag.bad{background:var(--bad-bg);color:var(--bad)}.tag.warn{background:var(--warn-bg);color:var(--warn)}.tag.ok{background:var(--ok-bg);color:var(--ok)}
+.card.alert{border-color:color-mix(in srgb,var(--warnf) 55%,var(--line))}
+
+/* 状态：一行一项 */
+.rows{margin-top:8px}
+.row{display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-top:1px solid var(--line);font-size:14.5px}
+.row:first-child{border-top:0}
+.row>span:first-child{color:var(--mut);flex:none}
+.row>span:last-child{text-align:right;min-width:0;overflow-wrap:anywhere}
+.row .ok::before,.row .warn::before,.row .bad::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px;vertical-align:1px;background:currentColor}
+
+/* 控件 */
+button,.btn{font:inherit;font-size:15px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 18px;border-radius:10px;
+  border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer;text-decoration:none;box-shadow:var(--shadow);-webkit-tap-highlight-color:transparent}
+button:active,.btn:active{background:var(--soft)}
+button:disabled{opacity:.5;cursor:default}
+.primary{background:var(--pri);border-color:var(--pri);color:var(--pri-fg)}
+.primary:active{background:var(--pri);opacity:.86}
+.block{display:flex;width:100%}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+input[type=text],input[type=password],input:not([type]),textarea{font:inherit;font-size:16px;width:100%;min-height:44px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;
+  background:var(--card);color:var(--fg);box-shadow:var(--shadow);margin:6px 0 0}
+input[type=file]{font:inherit;font-size:14px;width:100%;margin-top:10px}
+input::placeholder,textarea::placeholder{color:var(--mut)}
+input:focus-visible,textarea:focus-visible{outline:none;border-color:var(--ring);box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 32%,transparent)}
+:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+textarea{font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;word-break:break-all;resize:none}
+label.lab{display:block;font-size:13px;font-weight:500;color:var(--fg2);margin-top:12px}
+.msg{margin-top:10px;font-size:14px;font-weight:500}.msg:empty{display:none}
+.note{background:var(--warn-bg);color:var(--warn);border:1px solid color-mix(in srgb,var(--warnf) 30%,transparent);border-radius:10px;padding:10px 12px;font-size:13.5px;margin-top:10px}
+
+/* 续费：价格、收款码 */
+.plans{display:grid;gap:8px;margin-top:12px}
+.plan{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:10px 14px;text-align:left;justify-content:flex-start;font-weight:400}
+.plan::before{content:"";width:16px;height:16px;border-radius:50%;border:1.5px solid var(--line2);flex:none}
+.plan[aria-checked=true]{border-color:var(--pri);box-shadow:0 0 0 1px var(--pri)}
+.plan[aria-checked=true]::before{border:5px solid var(--pri)}
+.plan b{margin-left:auto;font-size:17px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}
+.plan small{font-size:12.5px;color:var(--mut);font-weight:400;margin-left:3px}
+.plan.only{cursor:default}.plan.only::before{display:none}
+.remark{margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--soft);font-size:14px;color:var(--fg2);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.remark b{font:700 15px/1 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.12em;color:#ffb100;background:#0b0b0b;padding:6px 6px 6px 9px;border-radius:6px}
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px;padding:4px;border-radius:12px;background:var(--soft);margin-top:12px}
+.seg button{min-height:38px;border:0;background:transparent;box-shadow:none;color:var(--mut);border-radius:9px;font-size:14.5px}
+.seg button[aria-selected=true]{background:var(--card);color:var(--fg);box-shadow:0 1px 2px rgba(9,9,11,.12)}
+.qrbox{margin-top:12px;display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center}
+.qrbox img{width:min(232px,72vw);height:min(232px,72vw);object-fit:contain;background:#fff;border:1px solid var(--line);border-radius:12px;padding:6px}
+.qrbox p{font-size:13px;color:var(--mut);max-width:30em}
+.qrbox.sm img{width:168px;height:168px}
+.paytext{white-space:pre-wrap;font-size:14px;color:var(--fg2);margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.paytext:empty{display:none}
+.kf{display:flex;gap:14px;align-items:center;margin-top:12px}
+.kf img{width:112px;height:112px;flex:none;object-fit:contain;background:#fff;border:1px solid var(--line);border-radius:10px;padding:4px}
+.kf .btn{margin-top:8px;min-height:40px;font-size:14px}
+
+/* 登录后的设置：一项一项点开 */
+.acc{padding:0;overflow:hidden}
+.acc details{border-top:1px solid var(--line)}
+.acc details:first-of-type{border-top:0}
+.acc summary{list-style:none;display:flex;align-items:center;gap:10px;min-height:54px;padding:0 16px;cursor:pointer;font-size:15.5px;font-weight:500;-webkit-tap-highlight-color:transparent}
+.acc summary::-webkit-details-marker{display:none}
+.acc summary::after{content:"";margin-left:auto;width:8px;height:8px;border-right:1.6px solid var(--mut);border-bottom:1.6px solid var(--mut);transform:rotate(45deg);transition:transform .15s;flex:none;margin-right:4px}
+.acc details[open]>summary::after{transform:rotate(-135deg)}
+.acc summary small{font-size:12.5px;font-weight:400;color:var(--mut)}
+.acc summary .tag{margin-left:2px}
+.acc .in{padding:0 16px 18px}
+.acc .foot{border-top:1px solid var(--line);padding:12px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.radios{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px;padding:4px;border-radius:12px;background:var(--soft);margin-top:10px}
+.radios label{display:flex;align-items:center;justify-content:center;min-height:38px;border-radius:9px;font-size:14.5px;color:var(--mut);cursor:pointer;position:relative}
+.radios input{position:absolute;opacity:0;pointer-events:none}
+.radios label.on{background:var(--card);color:var(--fg);box-shadow:0 1px 2px rgba(9,9,11,.12);font-weight:500}
+.radios label:focus-within{outline:2px solid var(--ring);outline-offset:1px}
+h3{font-size:14.5px;font-weight:600;margin-top:18px}
+footer{text-align:center;font-size:12px;color:var(--mut);padding-top:2px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+@media (max-width:359px){.plate{font-size:23px;min-width:128px;padding:12px 8px 12px 12px}.hero h1{font-size:18px}}
 </style></head><body>
-<h1>上网设置</h1>
-<div>设备码 <span class="code" id="device">------</span></div>
-<div class="small muted">遇到问题联系客服时报这个设备码。完整后台只有客服能进。</div>
+<main class="wrap">
 
-<div class="card hide" id="tzwarn" style="border-color:var(--warn)"><h2 class="warn">这台设备的时区不对</h2>
-<div id="tzwarntext"></div>
-<div class="small muted">iPhone：设置 → 通用 → 日期与时间 → 关闭“自动设置” → 选上面的城市。安卓：设置 → 系统 → 日期和时间 → 关闭“自动确定时区” → 选城市。电脑：右下角时间 → 调整日期和时间 → 时区。改好后刷新这个页面。</div>
-</div>
+<header class="hero" id="hero">
+<div class="plate" id="device" aria-label="设备码">------</div>
+<div><h1 id="headline">读取中…</h1><p id="headsub">联系客服时报左边这 6 位设备码</p></div>
+</header>
 
-<div class="card"><h2>状态</h2><div id="status" class="muted">读取中…</div></div>
+<section class="card alert hide" id="tzwarn" style="order:1"><h2 class="warn">这台设备的时区不对</h2>
+<p id="tzwarntext" style="margin-top:6px"></p>
+<p class="small mut" style="margin-top:8px">iPhone：设置 → 通用 → 日期与时间 → 关闭“自动设置” → 选上面的城市。安卓：设置 → 系统 → 日期和时间 → 关闭“自动确定时区” → 选城市。电脑：右下角时间 → 调整日期和时间 → 时区。改好后刷新这个页面。</p>
+</section>
 
-<div class="card hide" id="kfcard"><h2>客服 · 续费 · 售后 · 问题反馈</h2>
-<div class="small muted">用手机微信或相机扫码，打开客服网站：续费付款、联系客服、报修、提交问题都在里面（已经带上这台的设备码）。</div>
-<div class="qrs"><div class="qr"><img id="kfqr" alt="客服二维码"><div>扫码联系客服</div></div></div>
-<div class="small muted" style="text-align:center;word-break:break-all">扫不了就用手机浏览器打开：<span id="kfurl"></span></div>
-</div>
+<section class="card" id="statecard" style="order:3"><h2>状态</h2><div class="rows" id="status"><div class="row"><span>读取中…</span><span></span></div></div></section>
 
-<div class="card hide" id="paycard"><h2>续费 / 开通</h2>
-<div class="paytext" id="paytext"></div>
-<div class="note">付款时请在备注里写设备码 <b id="paycode">------</b>，付完点下面对应的“我已付款”。确认收款后 1 分钟内自动恢复。</div>
-<div class="qrs" id="qrs"></div>
+<section class="card hide" id="paycard" style="order:4">
+<div class="card-h"><h2>续费 / 开通</h2><span class="tag hide" id="paytag"></span></div>
+<div class="plans hide" id="plans" role="radiogroup" aria-label="选套餐"></div>
+<div class="remark hide" id="remark">付款时在备注里写设备码 <b id="paycode">------</b></div>
+<div class="seg hide" id="seg" role="tablist" aria-label="付款方式"></div>
+<div class="qrbox hide" id="qrbox"><img id="payqr" alt="收款码"><p id="qrtip"></p></div>
+<div class="btns hide" id="paidrow"><button class="primary block" id="paidbtn">我已付款，通知客服</button></div>
 <div class="msg" id="paymsg"></div>
-</div>
+<div class="paytext" id="paytext"></div>
+</section>
 
-<div class="card hide" id="contactcard"><h2>联系客服</h2>
-<div class="paytext" id="contacttext"></div>
-<div class="qrs" id="serviceqr"></div>
-</div>
+<section class="card hide" id="kfcard" style="order:5"><h2>客服 · 售后 · 报修</h2>
+<div class="kf"><img id="kfqr" alt="客服二维码"><div><p class="small mut">用另一部手机扫码，打开客服页：联系客服、报修、提交问题都在里面，已经带上这台的设备码。</p>
+<a class="btn" id="kflink" target="_blank" rel="noopener noreferrer">在这台设备上打开</a></div></div>
+</section>
 
-<div class="card" id="logincard"><h2>宽带设置、改 WiFi 和密码、手动升级</h2>
-<div class="small muted">用管理密码登录。没改过的话，管理密码就是出厂的 WiFi 密码；改过就用你改的那个。忘了请联系客服。</div>
-<input type="password" id="pw" autocomplete="current-password" placeholder="管理密码">
-<button id="loginbtn">登录</button><div class="msg" id="loginmsg"></div>
-</div>
+<section class="card hide" id="contactcard" style="order:5"><h2>联系客服</h2>
+<div class="paytext" id="contacttext" style="border-top:0;padding-top:0;margin-top:6px"></div>
+<div class="qrbox sm hide" id="serviceqr"></div>
+</section>
 
-<div class="card hide" id="wancard"><h2>宽带设置</h2>
-<div class="small muted">光猫已经拨号的选“自动获取”；要路由器拨号的选“宽带拨号”，填运营商给的宽带账号和密码。</div>
-<div style="margin:8px 0">
-<label class="radio"><input type="radio" name="proto" value="dhcp">自动获取</label>
-<label class="radio"><input type="radio" name="proto" value="pppoe">宽带拨号</label>
-<label class="radio"><input type="radio" name="proto" value="static">静态 IP</label></div>
-<div id="f-pppoe" class="hide"><input id="ppp-user" placeholder="宽带账号" autocomplete="off">
-<input id="ppp-pass" type="password" placeholder="宽带密码" autocomplete="new-password"></div>
-<div id="f-static" class="hide"><input id="st-ip" placeholder="IP 地址，例如 100.64.10.20" inputmode="decimal">
-<input id="st-mask" placeholder="子网掩码，例如 255.255.255.0" inputmode="decimal">
-<input id="st-gw" placeholder="网关" inputmode="decimal"><input id="st-dns" placeholder="DNS（可以不填，多个用空格隔开）"></div>
-<button id="wansave">保存并重新连接</button><div class="msg" id="wanmsg"></div>
-</div>
+<section class="card" id="logincard" style="order:6"><h2>设置</h2>
+<p class="small mut">改宽带、WiFi 名字和密码、管理密码，要先用管理密码登录。没改过的话，管理密码就是出厂的 WiFi 密码。忘了请联系客服。</p>
+<input type="password" id="pw" autocomplete="current-password" placeholder="管理密码" aria-label="管理密码">
+<div class="btns"><button class="primary block" id="loginbtn">登录</button></div><div class="msg" id="loginmsg"></div>
+</section>
 
-<div class="card hide" id="wificard"><h2>WiFi 名字和密码</h2>
-<div class="small muted">改完以后，所有连着这台 WiFi 的设备都会断开，要用新的名字和密码重新连。密码 8 到 63 位，用英文字母、数字和常见符号。</div>
-<label for="wf-ssid" class="small muted">WiFi 名字</label><input id="wf-ssid" maxlength="32" autocomplete="off">
-<label for="wf-key" class="small muted">新的 WiFi 密码</label><input id="wf-key" type="text" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false">
-<button id="wfsave">保存 WiFi 设置</button><div class="msg" id="wfmsg"></div>
-</div>
+<section class="card acc hide" id="settings" style="order:6">
+<details id="wancard"><summary>宽带设置 <small id="wansum"></small></summary><div class="in">
+<p class="small mut">光猫已经拨号的选“自动获取”；要路由器拨号的选“宽带拨号”，填运营商给的宽带账号和密码。</p>
+<div class="radios">
+<label><input type="radio" name="proto" value="dhcp">自动获取</label>
+<label><input type="radio" name="proto" value="pppoe">宽带拨号</label>
+<label><input type="radio" name="proto" value="static">静态 IP</label></div>
+<div id="f-pppoe" class="hide"><input id="ppp-user" placeholder="宽带账号" autocomplete="off" aria-label="宽带账号">
+<input id="ppp-pass" type="password" placeholder="宽带密码" autocomplete="new-password" aria-label="宽带密码"></div>
+<div id="f-static" class="hide"><input id="st-ip" placeholder="IP 地址，例如 100.64.10.20" inputmode="decimal" aria-label="IP 地址">
+<input id="st-mask" placeholder="子网掩码，例如 255.255.255.0" inputmode="decimal" aria-label="子网掩码">
+<input id="st-gw" placeholder="网关" inputmode="decimal" aria-label="网关"><input id="st-dns" placeholder="DNS（可以不填，多个用空格隔开）" aria-label="DNS"></div>
+<div class="btns"><button class="primary" id="wansave">保存并重新连接</button></div><div class="msg" id="wanmsg"></div>
+</div></details>
 
-<div class="card hide" id="passcard"><h2>管理密码</h2>
+<details id="wificard"><summary>WiFi 名字和密码</summary><div class="in">
+<p class="small mut">改完以后，所有连着这台 WiFi 的设备都会断开，要用新的名字和密码重新连。密码 8 到 63 位，用英文字母、数字和常见符号。</p>
+<label for="wf-ssid" class="lab">WiFi 名字</label><input id="wf-ssid" maxlength="32" autocomplete="off">
+<label for="wf-key" class="lab">新的 WiFi 密码</label><input id="wf-key" type="text" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false">
+<div class="btns"><button class="primary" id="wfsave">保存 WiFi 设置</button></div><div class="msg" id="wfmsg"></div>
+</div></details>
+
+<details id="passcard"><summary>管理密码 <span class="tag warn hide" id="passtag">还是出厂的，建议改</span></summary><div class="in">
 <div class="note hide" id="passnote">现在用的还是出厂的管理密码，知道它的人都能进这个页面改设置。建议现在就改掉。</div>
-<div class="small muted">就是登录这个页面用的密码，和 WiFi 密码各管各的。改完在别的设备上要重新登录。</div>
-<label for="pw-old" class="small muted">现在的管理密码</label><input id="pw-old" type="password" autocomplete="current-password">
-<label for="pw-new" class="small muted">新的管理密码（8 到 63 位）</label><input id="pw-new" type="password" maxlength="63" autocomplete="new-password">
-<label for="pw-new2" class="small muted">再输一遍新的管理密码</label><input id="pw-new2" type="password" maxlength="63" autocomplete="new-password">
-<button id="pwsave">修改管理密码</button><div class="msg" id="pwmsg"></div>
-</div>
+<p class="small mut" style="margin-top:10px">就是登录这个页面用的密码，和 WiFi 密码各管各的。改完在别的设备上要重新登录。</p>
+<label for="pw-old" class="lab">现在的管理密码</label><input id="pw-old" type="password" autocomplete="current-password">
+<label for="pw-new" class="lab">新的管理密码（8 到 63 位）</label><input id="pw-new" type="password" maxlength="63" autocomplete="new-password">
+<label for="pw-new2" class="lab">再输一遍新的管理密码</label><input id="pw-new2" type="password" maxlength="63" autocomplete="new-password">
+<div class="btns"><button class="primary" id="pwsave">修改管理密码</button></div><div class="msg" id="pwmsg"></div>
+</div></details>
 
-<div class="card hide" id="helpcard"><h2>连不上客服时用</h2>
-<div class="small muted">平时用不到。只有上面“管理通道”一直显示没连上、客服让你操作时才用。</div>
+<details id="helpcard"><summary>连不上客服时用</summary><div class="in">
+<p class="small mut">平时用不到。只有上面“管理通道”一直显示没连上、客服让你操作时才用。</p>
 <h3>登记码</h3>
-<div class="small muted">客服给你一串登记码，填在这里，路由器会重新向客服的系统登记，一般一两分钟连上。</div>
-<input id="en-code" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="客服给的登记码">
-<button id="ensave">提交登记码</button><div class="msg" id="enmsg"></div>
+<p class="small mut">客服给你一串登记码，填在这里，路由器会重新向客服的系统登记，一般一两分钟连上。</p>
+<input id="en-code" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="客服给的登记码" aria-label="登记码">
+<div class="btns"><button id="ensave">提交登记码</button></div><div class="msg" id="enmsg"></div>
 <h3>远程协助</h3>
-<div class="small muted">点开始以后，下面会出现一串地址。把它整串复制发给客服，客服就能临时连进这台路由器帮你检查。半小时后自动关闭，也可以随时点停止；每次的地址都不一样，关了就作废。只发给客服，不要发给别人。</div>
-<div id="as-off"><button id="asstart">开始远程协助</button></div>
+<p class="small mut">点开始以后，下面会出现一串地址。把它整串复制发给客服，客服就能临时连进这台路由器帮你检查。半小时后自动关闭，也可以随时点停止；每次的地址都不一样，关了就作废。只发给客服，不要发给别人。</p>
+<div id="as-off" class="btns"><button id="asstart">开始远程协助</button></div>
 <div id="as-on" class="hide">
-<textarea id="as-addr" readonly rows="4" placeholder="正在建立通道，稍等十几秒…"></textarea>
-<button id="ascopy">复制这串地址</button><button id="asstop" class="plain">停止远程协助</button>
-<div class="small muted" id="as-left"></div></div>
+<textarea id="as-addr" readonly rows="4" placeholder="正在建立通道，稍等十几秒…" aria-label="远程协助地址"></textarea>
+<div class="btns"><button class="primary" id="ascopy">复制这串地址</button><button id="asstop">停止远程协助</button></div>
+<p class="small mut" id="as-left" style="margin-top:8px"></p></div>
 <div class="msg" id="asmsg"></div>
-</div>
+</div></details>
 
-<div class="card hide" id="upcard"><h2>手动升级</h2>
-<div class="small muted">路由器连不上服务器、没法自动升级时用：选客服发给你的升级包（.tar 文件，不要解压），先上传校验，通过了再升级。只认我们签过名的固件。</div>
-<input type="file" id="upfile" accept=".tar,application/x-tar">
-<button id="upbtn">上传并校验</button><button id="flashbtn" class="hide">开始升级</button>
+<details id="upcard"><summary>手动升级</summary><div class="in">
+<p class="small mut">路由器连不上服务器、没法自动升级时用：选客服发给你的升级包（.tar 文件，不要解压），先上传校验，通过了再升级。只认我们签过名的固件。</p>
+<input type="file" id="upfile" accept=".tar,application/x-tar" aria-label="升级包">
+<div class="btns"><button id="upbtn">上传并校验</button><button class="primary hide" id="flashbtn">开始升级</button></div>
 <div class="msg" id="upmsg"></div>
-<button id="logout" class="plain">退出登录</button>
-</div>
+</div></details>
+<div class="foot"><span class="small mut">已登录</span><button id="logout" style="min-height:38px;font-size:14px">退出登录</button></div>
+</section>
+
+<footer id="foot" style="order:9"></footer>
+</main>
 
 <script>
 "use strict";
@@ -123,142 +233,177 @@ async function api(action,opts){
   if(r.status===401&&action!=="login"){setToken("");showLogin(true)}
   return {ok:r.ok,status:r.status,body:j};
 }
-function row(name,value,cls){const d=document.createElement("div");d.className="row";const a=document.createElement("span");a.textContent=name;
-  const b=document.createElement("span");b.textContent=value;if(cls)b.className=cls;d.append(a,b);return d}
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
+function row(name,value,cls){const d=el("div","row");const b=el("span",cls||"",value);d.append(el("span","",name),b);return d}
 function fmtDate(ts){const d=new Date(ts*1000);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")}
+function say(id,text,tone){const m=$(id);m.className="msg"+(tone?" "+tone:"");m.textContent=text||""}
 function overseas(s){
   if(s.status==="active"){if(s.chain==="down")return["故障：客服会尽快处理","bad"];if(s.chain==="noip")return["还没分配住宅 IP：请联系客服","warn"];return["正常","ok"]}
-  if(!s.status)return["还没和服务器同步","muted"];
+  if(!s.status)return["还没和服务器同步","mut"];
   return[STATUS[s.status]||s.status,s.status==="no_nodes"?"warn":"bad"];
+}
+// 顶上那一句话：最要紧的一件事
+function headline(s){
+  if(s.wan_up===false)return["宽带没连上","bad","检查网线，或在下面登录后改宽带设置"];
+  if(!s.status)return["正在和服务器同步","","刚开机要等一两分钟"];
+  if(s.status==="active"){
+    if(s.chain==="down")return["海外线路故障","bad","客服会尽快处理"];
+    if(s.chain==="noip")return["还没分配线路","warn","请联系客服，报左边的设备码"];
+    return["一切正常","ok",""]}
+  if(s.status==="expired")return["已到期","bad","续费后 1 分钟内自动恢复"];
+  if(s.status==="limited")return["流量用完了","bad","续费后 1 分钟内自动恢复"];
+  if(s.status==="disabled")return["已停用","bad","请联系客服"];
+  if(s.status==="pending")return["还没开通","warn","付款后开通"];
+  if(s.status==="no_nodes")return["暂时没有可用线路","warn","客服会尽快处理"];
+  return[STATUS[s.status]||s.status,"",""];
 }
 function renderStatus(s){
   $("device").textContent=s.device||"------";$("paycode").textContent=s.device||"------";
-  const box=$("status");box.replaceChildren();box.className="";
-  box.append(row("宽带（外网）",s.wan_up===true?"已连接":s.wan_up===false?"没连上：检查网线，或在下面改宽带设置":"-",s.wan_up===true?"ok":"bad"));
+  const hl=headline(s);$("hero").className="hero"+(hl[1]?" t-"+hl[1]:"");$("headline").textContent=hl[0];
+  $("headsub").textContent=hl[2]||"联系客服时报左边这 6 位设备码";
+  const box=$("status");box.replaceChildren();
+  box.append(row("宽带（外网）",s.wan_up===true?"已连接":s.wan_up===false?"没连上":"-",s.wan_up===true?"ok":"bad"));
   const o=overseas(s);box.append(row("海外网络",o[0],o[1]));
   if(s.expire_at){const left=Math.ceil((s.expire_at*1000-Date.now())/86400000);
-    box.append(row("到期",fmtDate(s.expire_at)+(left>=0?"（还剩 "+left+" 天）":"（已过期）"),left<=7?"warn":""))}
+    box.append(row("到期",fmtDate(s.expire_at)+(left>=0?"（还剩 "+left+" 天）":"（已过期）"),left<0?"bad":left<=7?"warn":""))}
   if(s.tz)box.append(row("时区",(s.tz_zone?s.tz_zone.replace(/_/g," ")+"，":"")+s.tz+"：请把手机、电脑的时区改成这个",""));
   box.append(row("管理通道",s.ts_up?"正常":"没连上",s.ts_up?"ok":"warn"));
   if(s.ssid)box.append(row("WiFi 名字",s.ssid));
-  box.append(row("固件版本",s.firmware||"-"));
+  $("foot").textContent="固件 "+(s.firmware||"-");
   renderPay(s);
-  $("passnote").classList.toggle("hide",!s.default_pass);
-  if(s.logged_in&&!$("wancard").dataset.on)showSettings();
+  $("passnote").classList.toggle("hide",!s.default_pass);$("passtag").classList.toggle("hide",!s.default_pass);
+  if(s.logged_in&&!$("settings").dataset.on)showSettings(s);
   if(!s.logged_in&&token){setToken("");showLogin(true)}
 }
-let payVersion=null;
+
+/* ---------- 续费：价格、收款码、我已付款 ---------- */
+const CH={wechat:["微信","用微信扫一扫付款。在微信里打开这个页面的，长按二维码就能识别。"],alipay:["支付宝","用支付宝扫一扫付款。在这台手机上的话，先截图，再到支付宝“扫一扫 → 相册”里选它。"]};
+let payKey=null,payCh="",payPlan="",payFiles={},payVer="";
+function period(days){if(days>=28&&days<=31)return"月";if(days>=89&&days<=93)return"季";if(days>=180&&days<=186)return"半年";if(days>=365&&days<=366)return"年";return days+" 天"}
+function yuan(fen){return "¥"+(fen%100?(fen/100).toFixed(2):String(fen/100))}
+function pickCh(ch){payCh=ch;for(const b of $("seg").children)b.setAttribute("aria-selected",String(b.dataset.ch===ch));
+  $("payqr").src="/pay/"+encodeURIComponent(payFiles[ch])+"?v="+encodeURIComponent(payVer);$("payqr").alt=CH[ch][0]+"收款码";$("qrtip").textContent=CH[ch][1]}
+function pickPlan(id){payPlan=id;for(const b of $("plans").children)b.setAttribute("aria-checked",String(b.dataset.id===id))}
 function renderPay(s){
-  // 服务器开了客服网站：页面上只放一个二维码，续费、客服、售后、反馈都在网站上
-  if(s.support_url){
-    $("kfcard").classList.remove("hide");$("paycard").classList.add("hide");$("contactcard").classList.add("hide");
-    $("kfurl").textContent=s.support_url;
-    if($("kfqr").dataset.u!==s.support_url){$("kfqr").dataset.u=s.support_url;$("kfqr").src="/kf.png?u="+encodeURIComponent(s.support_url)}
-    return;
-  }
-  $("kfcard").classList.add("hide");
+  // 客服页（公网）开了：给一个二维码和链接；没开：显示联系方式和客服二维码
   const all=Array.isArray(s.pay_files)?s.pay_files:[];
-  const files=all.filter(n=>!n.startsWith("service"));
   const svc=all.filter(n=>n.startsWith("service"));
-  $("contactcard").classList.toggle("hide",!svc.length&&!s.contact);
-  $("contacttext").textContent=s.contact||"";
-  if(payVersion!==s.pay_version){const q=$("serviceqr");q.replaceChildren();
-    for(const name of svc){const d=document.createElement("div");d.className="qr";const img=document.createElement("img");img.alt="客服二维码";
-      img.src="/pay/"+encodeURIComponent(name)+"?v="+encodeURIComponent(s.pay_version||"");const t=document.createElement("div");t.textContent="扫码加客服";d.append(img,t);q.append(d)}}
-  if(!files.length&&!s.pay_text){$("paycard").classList.add("hide");payVersion=s.pay_version;return}
-  $("paycard").classList.remove("hide");
-  if(payVersion===s.pay_version)return;payVersion=s.pay_version;
-  $("paytext").textContent=s.pay_text||"";
-  const qrs=$("qrs");qrs.replaceChildren();
-  for(const name of files){
-    const ch=name.startsWith("alipay")?"alipay":"wechat";const label=ch==="alipay"?"支付宝":"微信";
-    const d=document.createElement("div");d.className="qr";
-    const img=document.createElement("img");img.alt=label+"收款码";img.src="/pay/"+encodeURIComponent(name)+"?v="+encodeURIComponent(s.pay_version||"");
-    const t=document.createElement("div");t.textContent=label+"扫码付款";
-    const b=document.createElement("button");b.textContent="我已用"+label+"付款";b.onclick=()=>paid(ch,b);
-    d.append(img,t,b);qrs.append(d);
+  if(s.support_url){
+    $("kfcard").classList.remove("hide");$("contactcard").classList.add("hide");$("kflink").href=s.support_url;
+    if($("kfqr").dataset.u!==s.support_url){$("kfqr").dataset.u=s.support_url;$("kfqr").src="/kf.png?u="+encodeURIComponent(s.support_url)}
+  }else{
+    $("kfcard").classList.add("hide");$("contactcard").classList.toggle("hide",!svc.length&&!s.contact);$("contacttext").textContent=s.contact||"";
   }
+  const prices=Array.isArray(s.prices)?s.prices.filter(p=>p&&typeof p.id==="string"&&typeof p.name==="string"&&p.fen>0):[];
+  const files={};for(const n of all){if(n.startsWith("wechat"))files.wechat=n;else if(n.startsWith("alipay"))files.alipay=n}
+  const chs=Object.keys(files);
+  const card=$("paycard");
+  if(!chs.length&&!s.pay_text&&!prices.length){card.classList.add("hide");return}
+  card.classList.remove("hide");
+  // 到期、没开通的：这一块排到状态前面，一打开就看到
+  const urgent=["expired","limited","pending","disabled"].includes(s.status);
+  card.style.order=urgent?"2":"4";card.classList.toggle("alert",urgent);
+  const tag=$("paytag");tag.classList.toggle("hide",!urgent);
+  if(urgent){tag.className="tag "+(s.status==="pending"?"warn":"bad");tag.textContent={expired:"已到期",limited:"流量用完了",pending:"还没开通",disabled:"已停用"}[s.status]}
+  const key=JSON.stringify([s.pay_version,prices,s.pay_text,svc]);
+  if(key===payKey)return;payKey=key;payFiles=files;payVer=s.pay_version||"";
+  $("paytext").textContent=s.pay_text||"";
+  const pl=$("plans");pl.replaceChildren();pl.classList.toggle("hide",!prices.length);
+  for(const p of prices){const b=el("button","plan"+(prices.length===1?" only":""));b.type="button";b.dataset.id=p.id;b.setAttribute("role","radio");
+    const price=el("b","",yuan(p.fen));price.append(el("small",""," / "+period(p.days)));b.append(el("span","",p.name),price);
+    if(prices.length>1)b.onclick=()=>pickPlan(p.id);pl.append(b)}
+  if(prices.length&&!prices.some(p=>p.id===payPlan))pickPlan(prices[0].id);else pickPlan(payPlan);
+  if(!prices.length)payPlan="";
+  const seg=$("seg");seg.replaceChildren();seg.classList.toggle("hide",chs.length<2);
+  for(const ch of chs){const b=el("button","",CH[ch][0]+"支付");b.type="button";b.dataset.ch=ch;b.setAttribute("role","tab");b.onclick=()=>pickCh(ch);seg.append(b)}
+  for(const id of ["qrbox","paidrow","remark"])$(id).classList.toggle("hide",!chs.length);
+  if(chs.length)pickCh(chs.includes(payCh)?payCh:chs[0]);
+  const q=$("serviceqr");q.replaceChildren();q.classList.toggle("hide",!svc.length);
+  for(const name of svc){const img=el("img");img.alt="客服二维码";img.src="/pay/"+encodeURIComponent(name)+"?v="+encodeURIComponent(payVer);q.append(img,el("p","","扫码加客服"))}
 }
-async function paid(ch,btn){
-  if(!confirm("确认已经付款、并在备注里写了设备码？"))return;
-  btn.disabled=true;$("paymsg").textContent="正在通知客服…";
-  const r=await api("paid",{json:{channel:ch}});btn.disabled=false;
-  $("paymsg").className="msg "+(r.ok?"ok":"bad");
-  if(r.ok)$("paymsg").textContent=r.body.repeated?"刚才已经通知过了，请耐心等一下。":"已通知客服。确认收款后 1 分钟内自动恢复，不用一直点。";
-  else $("paymsg").textContent=r.body.error==="no_tailscale"?"路由器现在连不上服务器：先确认宽带能上网，或者直接联系客服并报设备码。":"通知没发出去，请稍后再试，或者直接联系客服。";
-}
-function showLogin(on){$("logincard").classList.toggle("hide",!on);for(const id of["wancard","wificard","passcard","helpcard","upcard"]){$(id).classList.toggle("hide",on)}if(on)$("wancard").dataset.on=""}
-async function showSettings(){
-  showLogin(false);$("wancard").dataset.on="1";
+$("paidbtn").onclick=async()=>{
+  const btn=$("paidbtn");
+  if(!confirm("确认已经付款、并在备注里写了设备码 "+$("device").textContent+"？"))return;
+  btn.disabled=true;say("paymsg","正在通知客服…");
+  const r=await api("paid",{json:{channel:payCh,plan:payPlan}});btn.disabled=false;
+  if(r.ok)say("paymsg",r.body.repeated?"刚才已经通知过了，请耐心等一下。":"已通知客服。确认收款后 1 分钟内自动恢复，不用一直点。","ok");
+  else say("paymsg",r.body.error==="no_tailscale"?"路由器现在连不上服务器：先确认宽带能上网，或者直接联系客服并报设备码。":"通知没发出去，请稍后再试，或者直接联系客服。","bad");
+};
+
+/* ---------- 登录和设置 ---------- */
+function showLogin(on){$("logincard").classList.toggle("hide",!on);$("settings").classList.toggle("hide",on);if(on)$("settings").dataset.on=""}
+async function showSettings(s){
+  showLogin(false);$("settings").dataset.on="1";
+  if(s&&s.default_pass)$("passcard").open=true;
   const r=await api("wan");if(!r.ok)return;const w=r.body;
-  for(const el of document.querySelectorAll("input[name=proto]"))el.checked=el.value===w.proto;
+  for(const e of document.querySelectorAll("input[name=proto]"))e.checked=e.value===w.proto;
+  $("wansum").textContent={dhcp:"自动获取",pppoe:"宽带拨号",static:"静态 IP"}[w.proto]||"";
   $("ppp-user").value=w.username||"";$("ppp-pass").value="";$("ppp-pass").placeholder=w.has_password?"宽带密码（不改就留空）":"宽带密码";
   $("st-ip").value=w.ipaddr||"";$("st-mask").value=w.netmask||"";$("st-gw").value=w.gateway||"";$("st-dns").value=(w.dns||[]).join(" ");
   protoChanged();
   const f=await api("wifi");if(f.ok){$("wf-ssid").value=f.body.ssid||"";$("wf-key").value=""}
   loadAssist();
 }
-function proto(){const el=document.querySelector("input[name=proto]:checked");return el?el.value:""}
-function protoChanged(){$("f-pppoe").classList.toggle("hide",proto()!=="pppoe");$("f-static").classList.toggle("hide",proto()!=="static")}
-for(const el of document.querySelectorAll("input[name=proto]"))el.onchange=protoChanged;
+function proto(){const e=document.querySelector("input[name=proto]:checked");return e?e.value:""}
+function protoChanged(){$("f-pppoe").classList.toggle("hide",proto()!=="pppoe");$("f-static").classList.toggle("hide",proto()!=="static");
+  for(const e of document.querySelectorAll("input[name=proto]"))e.parentNode.classList.toggle("on",e.checked)}  // 选中的那一项用类名标出来（老手机浏览器不认 :has）
+for(const e of document.querySelectorAll("input[name=proto]"))e.onchange=protoChanged;
 $("loginbtn").onclick=async()=>{
   const r=await api("login",{json:{password:$("pw").value}});$("pw").value="";
-  if(r.ok){setToken(r.body.token);$("loginmsg").textContent="";showSettings();return}
-  $("loginmsg").className="msg bad";
-  $("loginmsg").textContent=r.body.error==="locked"?"输错太多次，"+Math.ceil((r.body.wait||600)/60)+" 分钟后再试":r.body.error==="no_password"?"这台路由器还没设置密码，请联系客服":"密码不对";
+  if(r.ok){setToken(r.body.token);say("loginmsg","");await showSettings();refresh();return}
+  say("loginmsg",r.body.error==="locked"?"输错太多次，"+Math.ceil((r.body.wait||600)/60)+" 分钟后再试":r.body.error==="no_password"?"这台路由器还没设置密码，请联系客服":"密码不对","bad");
 };
 let asTimer=null;
 function renderAssist(v){
-  const m=$("asmsg");
-  if(!v.available){$("as-off").classList.remove("hide");$("as-on").classList.add("hide");$("asstart").disabled=true;m.className="msg";m.textContent="这个固件没带远程协助。";return}
+  if(!v.available){$("as-off").classList.remove("hide");$("as-on").classList.add("hide");$("asstart").disabled=true;say("asmsg","这个固件没带远程协助。");return}
   $("asstart").disabled=false;
   $("as-off").classList.toggle("hide",!!v.running);$("as-on").classList.toggle("hide",!v.running);
   if(v.running){
     $("as-addr").value=v.address||"";$("ascopy").disabled=!v.address;
     $("as-left").textContent=v.left!=null?"还有大约 "+Math.max(1,Math.ceil(v.left/60))+" 分钟自动关闭":"";
-    m.textContent="";
-  }else{$("as-addr").value="";if(v.note){m.className="msg bad";m.textContent="通道没建起来："+v.note}}
+    say("asmsg","");
+  }else{$("as-addr").value="";if(v.note)say("asmsg","通道没建起来："+v.note,"bad")}
   clearTimeout(asTimer);
   if(v.running)asTimer=setTimeout(loadAssist,v.address?20000:2500);
 }
 async function loadAssist(){const r=await api("assist");if(r.ok)renderAssist(r.body)}
 $("asstart").onclick=async()=>{
-  $("asstart").disabled=true;$("asmsg").textContent="";
+  $("asstart").disabled=true;say("asmsg","");
   const r=await api("assist",{json:{}});$("asstart").disabled=false;
-  if(r.ok)renderAssist(r.body);else{$("asmsg").className="msg bad";$("asmsg").textContent=r.body.message||"没开起来"}
+  if(r.ok)renderAssist(r.body);else say("asmsg",r.body.message||"没开起来","bad");
 };
 $("asstop").onclick=async()=>{const r=await api("assist",{json:{stop:true}});if(r.ok)renderAssist(r.body)};
 $("ascopy").onclick=async()=>{
   const t=$("as-addr");t.focus();t.select();let ok=false;
   try{await navigator.clipboard.writeText(t.value);ok=true}catch(e){try{ok=document.execCommand("copy")}catch(e2){}}
-  $("asmsg").className=ok?"msg ok":"msg";$("asmsg").textContent=ok?"已复制，发给客服。":"没法自动复制，请长按上面那串地址手动复制。";
+  say("asmsg",ok?"已复制，发给客服。":"没法自动复制，请长按上面那串地址手动复制。",ok?"ok":"");
 };
 $("ensave").onclick=async()=>{
-  const code=$("en-code").value.replace(/\s/g,"");const m=$("enmsg");
-  if(code.length<16){m.className="msg bad";m.textContent="登记码太短了，请整串填进来";return}
+  const code=$("en-code").value.replace(/\s/g,"");
+  if(code.length<16){say("enmsg","登记码太短了，请整串填进来","bad");return}
   $("ensave").disabled=true;
   const r=await api("enroll",{json:{code:code}});$("ensave").disabled=false;
-  if(r.ok){m.className="msg ok";m.textContent="已提交，正在登记。等一两分钟，看上面“管理通道”是不是变成正常；没变请联系客服。";$("en-code").value=""}
-  else{m.className="msg bad";m.textContent=r.body.message||"没提交成功"}
+  if(r.ok){say("enmsg","已提交，正在登记。等一两分钟，看上面“管理通道”是不是变成正常；没变请联系客服。","ok");$("en-code").value=""}
+  else say("enmsg",r.body.message||"没提交成功","bad");
 };
 $("wfsave").onclick=async()=>{
-  const ssid=$("wf-ssid").value.trim(),key=$("wf-key").value;const m=$("wfmsg");
-  if(!ssid){m.className="msg bad";m.textContent="WiFi 名字不能空着";return}
-  if(key.length<8){m.className="msg bad";m.textContent="WiFi 密码至少 8 位";return}
+  const ssid=$("wf-ssid").value.trim(),key=$("wf-key").value;
+  if(!ssid){say("wfmsg","WiFi 名字不能空着","bad");return}
+  if(key.length<8){say("wfmsg","WiFi 密码至少 8 位","bad");return}
   if(!confirm("WiFi 改成“"+ssid+"”，密码改成“"+key+"”？保存后所有设备都要用新的重新连。"))return;
   $("wfsave").disabled=true;
   const r=await api("wifi",{json:{ssid:ssid,key:key}});$("wfsave").disabled=false;
-  if(r.ok){m.className="msg ok";m.textContent="已保存。WiFi 正在重启，请用新的名字和密码重新连接。";$("wf-key").value=""}
-  else{m.className="msg bad";m.textContent=r.body.message||"没保存成功"}
+  if(r.ok){say("wfmsg","已保存。WiFi 正在重启，请用新的名字和密码重新连接。","ok");$("wf-key").value=""}
+  else say("wfmsg",r.body.message||"没保存成功","bad");
 };
 $("pwsave").onclick=async()=>{
-  const o=$("pw-old").value,n=$("pw-new").value,n2=$("pw-new2").value;const m=$("pwmsg");
-  if(n.length<8){m.className="msg bad";m.textContent="新密码至少 8 位";return}
-  if(n!==n2){m.className="msg bad";m.textContent="两次输的新密码不一样";return}
+  const o=$("pw-old").value,n=$("pw-new").value,n2=$("pw-new2").value;
+  if(n.length<8){say("pwmsg","新密码至少 8 位","bad");return}
+  if(n!==n2){say("pwmsg","两次输的新密码不一样","bad");return}
   $("pwsave").disabled=true;
   const r=await api("password",{json:{old:o,new:n}});$("pwsave").disabled=false;
-  if(r.ok){m.className="msg ok";m.textContent="管理密码已修改，下次登录用新的。";$("pw-old").value=$("pw-new").value=$("pw-new2").value="";$("passnote").classList.add("hide")}
-  else{m.className="msg bad";m.textContent=r.body.message||"没改成"}
+  if(r.ok){say("pwmsg","管理密码已修改，下次登录用新的。","ok");$("pw-old").value=$("pw-new").value=$("pw-new2").value="";$("passnote").classList.add("hide");$("passtag").classList.add("hide")}
+  else say("pwmsg",r.body.message||"没改成","bad");
 };
 $("pw").onkeydown=e=>{if(e.key==="Enter")$("loginbtn").click()};
 $("wansave").onclick=async()=>{
@@ -267,22 +412,22 @@ $("wansave").onclick=async()=>{
   if(p==="pppoe"){data.username=$("ppp-user").value.trim();data.password=$("ppp-pass").value}
   if(p==="static"){data.ipaddr=$("st-ip").value.trim();data.netmask=$("st-mask").value.trim();data.gateway=$("st-gw").value.trim();data.dns=$("st-dns").value.trim().split(/[\s,，]+/).filter(Boolean)}
   if(!confirm("保存后宽带会重新连接，大约断网 10~30 秒。继续？"))return;
-  const r=await api("wan",{json:data});$("wanmsg").className="msg "+(r.ok?"ok":"bad");
-  $("wanmsg").textContent=r.ok?"已保存，正在重新连接宽带。30 秒后看上面“宽带”一栏是不是已连接。":(r.body.message||"没保存成功");
+  const r=await api("wan",{json:data});
+  say("wanmsg",r.ok?"已保存，正在重新连接宽带。30 秒后看上面“宽带”一栏是不是已连接。":(r.body.message||"没保存成功"),r.ok?"ok":"bad");
   if(r.ok)$("ppp-pass").value="";
 };
 $("upbtn").onclick=async()=>{
   const f=$("upfile").files[0];if(!f){alert("先选升级包");return}
-  $("upbtn").disabled=true;$("flashbtn").classList.add("hide");$("upmsg").className="msg";$("upmsg").textContent="正在上传和校验，大约需要 1 分钟，别关页面…";
+  $("upbtn").disabled=true;$("flashbtn").classList.add("hide");say("upmsg","正在上传和校验，大约需要 1 分钟，别关页面…");
   const r=await api("upload",{file:f});$("upbtn").disabled=false;
-  if(r.ok){$("upmsg").className="msg ok";$("upmsg").textContent="校验通过（"+(r.body.size/1048576).toFixed(1)+" MB）。点“开始升级”。";$("flashbtn").classList.remove("hide")}
-  else{$("upmsg").className="msg bad";$("upmsg").textContent=r.body.message||"上传失败，再试一次"}
+  if(r.ok){say("upmsg","校验通过（"+(r.body.size/1048576).toFixed(1)+" MB）。点“开始升级”。","ok");$("flashbtn").classList.remove("hide")}
+  else say("upmsg",r.body.message||"上传失败，再试一次","bad");
 };
 $("flashbtn").onclick=async()=>{
   if(!confirm("开始升级？大约 3~5 分钟，期间千万不要断电。升级完路由器会自动重启，WiFi 会断开一会儿，设置都会保留。"))return;
   const r=await api("flash",{json:{}});
-  if(r.ok){$("flashbtn").classList.add("hide");$("upbtn").disabled=true;$("upmsg").className="msg warn";$("upmsg").textContent="正在升级，千万不要断电。5 分钟后重新连上 WiFi 再打开这个页面看固件版本。"}
-  else{$("upmsg").className="msg bad";$("upmsg").textContent=r.body.message||"没能开始升级"}
+  if(r.ok){$("flashbtn").classList.add("hide");$("upbtn").disabled=true;say("upmsg","正在升级，千万不要断电。5 分钟后重新连上 WiFi 再打开这个页面看固件版本。","warn")}
+  else say("upmsg",r.body.message||"没能开始升级","bad");
 };
 $("logout").onclick=async()=>{await api("logout",{json:{}});setToken("");showLogin(true)};
 let tzChecked=false;
@@ -295,6 +440,6 @@ async function checkTz(){
   $("tzwarntext").textContent="你这台设备现在是 "+tz+"，要改成 "+(r.body.zone||"").replace(/_/g," ")+(r.body.label?"（"+r.body.label+"）":"")+"，和住宅 IP 所在地一致，账号才不容易出问题。";
   $("tzwarn").classList.remove("hide");
 }
-async function refresh(){try{const r=await api("status");if(r.ok)renderStatus(r.body);else $("status").textContent="读取失败（"+r.status+"）"}catch(e){$("status").textContent="读取失败，刷新页面再试"}}
+async function refresh(){try{const r=await api("status");if(r.ok)renderStatus(r.body);else{$("headline").textContent="读取失败（"+r.status+"）"}}catch(e){$("headline").textContent="读取失败，刷新页面再试"}}
 refresh().then(checkTz);setInterval(refresh,15000);
 </script></body></html>

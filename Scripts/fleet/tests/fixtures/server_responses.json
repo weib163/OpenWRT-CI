@@ -461,6 +461,67 @@
     },
     "version": "bbff72dcd4f53365"
   },
+  "expired_prices": {
+    "direct": [
+      "hs.example.com",
+      "198.51.100.7"
+    ],
+    "domain_block": false,
+    "domain_block_domains": [],
+    "expire_at": 1798761600,
+    "pay": {
+      "contact": "客服微信 fleet-help，每天 9:00-22:00",
+      "files": [
+        {
+          "name": "wechat.png",
+          "sha256": "641bcc6b072732423364f902409c56646466f613e24599d19ca7229b936f13cb",
+          "size": 72
+        },
+        {
+          "name": "alipay.jpg",
+          "sha256": "1803a43e987c9ace7c81175005bf1b0dbc4af35661036bbbb7851bad25500da9",
+          "size": 68
+        },
+        {
+          "name": "service.png",
+          "sha256": "f7e8b9377205a3e38e248c0c9bc59bc69bb9374ccc072fb7290acee5b900fed0",
+          "size": 76
+        }
+      ],
+      "prices": [
+        {
+          "days": 30,
+          "fen": 12000,
+          "id": "home-m",
+          "name": "家用 月付 100G"
+        },
+        {
+          "days": 30,
+          "fen": 100000,
+          "id": "biz-m",
+          "name": "企业专线 月付"
+        }
+      ],
+      "text": "月付 ¥99，季付 ¥279\n付款时备注设备码，付完点“我已付款”",
+      "version": "5555555555555555"
+    },
+    "refresh_seconds": 600,
+    "schema": 2,
+    "status": "expired",
+    "support": {
+      "qr": {
+        "sha256": "366393612eeceb2fc0cf5d092a255fdbda9dfbeb5684c0fdf12a13bd5e553ecb",
+        "size": 72
+      },
+      "url": "https://kf.example.com/?d=4D5E6F"
+    },
+    "timezone": {
+      "label": "UTC-8",
+      "posix": "PST8PDT,M3.2.0,M11.1.0",
+      "zone": "America/Los_Angeles"
+    },
+    "version": "29b3a994762ef36e"
+  },
   "limited": {
     "direct": [
       "hs.example.com",

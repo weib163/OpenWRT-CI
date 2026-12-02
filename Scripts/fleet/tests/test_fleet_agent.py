@@ -546,7 +546,7 @@ class RunTests(unittest.TestCase):
         self.assertTrue(self.last_url.startswith("http://100.64.0.9:8080/v1/config?"))
         q = self.query()
         self.assertEqual((q["ver"], q["fw"], q["build"], q["agent"], q["board"], q["ts"], q["pw"], q["err"], q["px"]),
-                         ("", FW_OLD, BUILD_OLD, "1.4.8", BOARD, "1.90.6", "1.14.4", "", ""))
+                         ("", FW_OLD, BUILD_OLD, "1.4.9", BOARD, "1.90.6", "1.14.4", "", ""))
         self.assertEqual((q["ws"], q["wk"]), ("OWRT", "12345678"))
         self.assertEqual(self.h.restarts, 1)
         self.assertEqual(self.h.dnsmasq_restarts, 1)
@@ -608,6 +608,38 @@ class RunTests(unittest.TestCase):
         self.h.main()
         self.assertNotIn("/www/fleet-setup/pay/wechat.png", self.h.files)
         self.assertFalse(json.loads(self.h.files["/www/fleet-setup/pay/info.json"])["files"])
+
+    def test_prices_are_kept_for_the_setup_page(self):
+        r = resp("expired_prices")  # 服务器真实发出来的样子（样例由私有仓库生成）
+        prices = r["pay"]["prices"]
+        self.assertEqual([p["id"] for p in prices], ["home-m", "biz-m"])
+        self.serve(r)
+        self.h.main()
+        self.assertEqual(json.loads(self.h.files["/www/fleet-setup/pay/info.json"])["prices"], prices)
+        self.assertEqual(self.h.to_py(self.h.M.status_info())["prices"], prices)
+        # 服务器把价格收回去了（关了“给客户看价格”）：页面上也没有了
+        # （测试里空的 Lua 表转过来是 {}；真机上是按数组标记输出成 []，页面两种都认）
+        r2 = copy.deepcopy(r)
+        r2["version"], r2["pay"]["version"] = "9" * 16, "a" * 16
+        del r2["pay"]["prices"]
+        self.serve(r2)
+        self.h.main()
+        self.assertFalse(json.loads(self.h.files["/www/fleet-setup/pay/info.json"])["prices"])
+        self.assertFalse(self.h.to_py(self.h.M.status_info())["prices"])
+
+    def test_bad_prices_are_dropped_without_blocking_sync(self):
+        good = {"id": "home-m", "name": "家用", "fen": 12000, "days": 30}
+        for bad in ("x", [good] * 13, [dict(good, id="Bad Id")], [dict(good, id="a;reboot")], [dict(good, fen=0)],
+                    [dict(good, fen=1.5)], [dict(good, fen="abc")], [dict(good, days=0)], [dict(good, name="a\x01b")],
+                    [dict(good, name="")], [good, "y"], [{}]):
+            r = resp("active")
+            r["pay"]["prices"] = bad
+            out = self.h.validate(r)[0]
+            self.assertIsNotNone(out, "价格表不对不能卡住整份配置：%r" % (bad,))
+            self.assertEqual(self.h.to_py(out)["pay"].get("prices") or [], [], bad)
+        r = resp("active")
+        r["pay"]["prices"] = [good]
+        self.assertEqual(self.h.to_py(self.h.validate(r)[0])["pay"]["prices"], [good])
 
     def test_lost_last_config_keeps_pay_codes_and_expiry(self):
         r = resp("active")
@@ -724,6 +756,12 @@ class RunTests(unittest.TestCase):
         # 不认识的渠道当空的发；乱写的东西进不了命令行
         self.h.M.paid("x'; reboot")
         self.assertIn("--post-data='ch='", posted[1])
+        # 客户选了套餐：一起带上；套餐编号乱写的不带
+        self.h.M.paid("alipay", "home-m")
+        self.assertIn("--post-data='ch=alipay&plan=home-m'", posted[2])
+        for bad in ("x'; reboot", "UPPER", "a b", "x" * 40, 5, None, ""):
+            self.h.M.paid("wechat", bad)
+            self.assertIn("--post-data='ch=wechat'", posted[-1], bad)
         # 管理通道断了：告诉页面
         self.h.exec_map["tailscale status --json"] = json.dumps({"BackendState": "Stopped"})
         res = self.h.M.paid("alipay")

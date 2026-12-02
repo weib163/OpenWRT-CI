@@ -599,7 +599,7 @@ function M.handle(req)
 		-- 不用登录（到期的客户最需要）；两分钟最多一次，服务器那边同一台 30 分钟只记一次
 		local last = tonumber(agent.env.read(M.PAID_STAMP) or "") or 0
 		if now() - last < 120 then return 200, { ok = true, repeated = true } end
-		local ok, why = agent.paid(body.channel)
+		local ok, why = agent.paid(body.channel, body.plan)
 		if not ok then return 503, { error = why or "server" } end
 		agent.env.run("mkdir -p " .. M.STATE_DIR)
 		agent.env.write(M.PAID_STAMP, tostring(now()))
