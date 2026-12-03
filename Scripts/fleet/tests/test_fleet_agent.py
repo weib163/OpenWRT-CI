@@ -425,8 +425,9 @@ class WifiTests(unittest.TestCase):
         self.h.files["/etc/fleet/wifi-seed"] = self.SEED + "\n"
         self.assertEqual(self.h.main("--wifi-init"), 0)
         key = self.expected_key(self.SEED, "1c2ab34d5e6f")
-        for s in self.ifaces():
-            self.assertEqual((s["ssid"], s["key"]), ("OWRT-4D5E6F", key))
+        # 5G 用主名字（前缀-设备码），2.4G 在后面加 -2.4G；密码一样
+        self.assertEqual([(s["device"], s["ssid"], s["key"]) for s in self.ifaces()],
+                         [("radio0", "OWRT-4D5E6F-2.4G", key), ("radio1", "OWRT-4D5E6F", key)])
         self.assertEqual(self.h.uci_section("fleet", "main")["wifi"], "auto")
         self.assertEqual(self.h.wifi_reloads, 1)
         self.assertTrue(all(ch in "23456789ABCDEFGHJKLMNPQRSTUVWXYZ" for ch in key) and len(key) == 10)
@@ -488,6 +489,154 @@ class WifiTests(unittest.TestCase):
         self.assertEqual((s["ssid"], s["encryption"]), ("OWRT-4D5E6F", "psk2"))
         self.assertEqual(self.h.uci_section("fleet", "main")["wifi"], "auto")
 
+    # ---- 1.4.10：雅典娜三个频段（2.4G、5.2G、5.8G）不是同时准备好的 ----
+    def triband(self, present):
+        """把无线配置换成雅典娜的样子：present 里的频段已经出现（名字是编译时的默认名字、默认密码）。"""
+        c = self.h.cursor
+        for name in ("radio0", "default_radio0", "radio1", "default_radio1"):
+            c.delete(c, "wireless", name)
+        c.commit(c, "wireless")
+        for label in present:
+            self.add_radio(label)
+
+    RADIOS = {"5.8G": ("radio0", "5g", "149"), "2.4G": ("radio1", "2g", "auto"), "5.2G": ("radio2", "5g", "36")}
+
+    def add_radio(self, label):
+        c = self.h.cursor
+        name, band, channel = self.RADIOS[label]
+        c.set(c, "wireless", name, "wifi-device")
+        c.set(c, "wireless", name, "band", band)
+        c.set(c, "wireless", name, "channel", channel)
+        iface = "default_" + name
+        c.set(c, "wireless", iface, "wifi-iface")
+        for k, v in (("device", name), ("network", "lan"), ("mode", "ap"), ("ssid", "OWRT-" + label),
+                     ("encryption", "psk2+ccmp"), ("key", "12345678")):
+            c.set(c, "wireless", iface, k, v)
+        c.commit(c, "wireless")
+
+    def names(self):
+        return {s["device"]: (s["ssid"], s["key"]) for s in self.ifaces()}
+
+    def test_triband_all_present(self):
+        self.triband(["5.8G", "2.4G", "5.2G"])
+        self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
+        self.h.main("--wifi-init")
+        self.assertEqual(self.names(), {"radio0": ("OWRT-4D5E6F", "87654321"), "radio1": ("OWRT-4D5E6F-2.4G", "87654321"),
+                                        "radio2": ("OWRT-4D5E6F", "87654321")})
+        self.assertEqual(self.h.uci_section("fleet", "main")["wifi"], "default")
+
+    def test_radios_that_appear_later_get_named_too(self):
+        """真机上出过的毛病：起名字那一刻只有 5.8G 到了，2.4G 和 5.2G 后到，一直叫 OWRT-2.4G、OWRT-5.2G。"""
+        self.triband(["5.8G"])
+        self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
+        self.h.main("--wifi-init")
+        self.assertEqual(self.names(), {"radio0": ("OWRT-4D5E6F", "87654321")})
+        self.assertEqual(self.h.wifi_reloads, 1)
+        self.add_radio("2.4G")
+        self.add_radio("5.2G")
+        self.assertEqual(self.names()["radio2"], ("OWRT-5.2G", "12345678"))
+        self.h.main("--health")  # 每分钟的检查补上
+        self.assertEqual(self.names(), {"radio0": ("OWRT-4D5E6F", "87654321"), "radio1": ("OWRT-4D5E6F-2.4G", "87654321"),
+                                        "radio2": ("OWRT-4D5E6F", "87654321")})
+        self.assertEqual(self.h.wifi_reloads, 2)
+        self.assertTrue(any("后出现的无线" in m for m in self.h.logs))
+        self.assertFalse(any("87654321" in m for m in self.h.logs))  # 日志里不写密码
+        self.h.main("--health")  # 补过了就不再动
+        self.assertEqual(self.h.wifi_reloads, 2)
+
+    def test_upgrade_fixes_a_router_already_in_that_state(self):
+        """已经刷了老版本、停在“只有一个频段带设备码”的机器：升级后第一次检查就补好；密码照着已经起好名字的那个。"""
+        self.triband(["5.8G", "2.4G", "5.2G"])
+        self.h.set_uci("wireless", "default_radio0", "ssid", "OWRT-4D5E6F")
+        self.h.set_uci("wireless", "default_radio0", "key", "changed-in-luci")
+        self.h.set_uci("fleet", "main", "wifi", "default")
+        self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
+        self.h.main("--wifi-init")  # 升级后第一次开机
+        self.assertEqual(self.names(), {"radio0": ("OWRT-4D5E6F", "changed-in-luci"),
+                                        "radio1": ("OWRT-4D5E6F-2.4G", "changed-in-luci"),
+                                        "radio2": ("OWRT-4D5E6F", "changed-in-luci")})
+        self.assertEqual(self.h.uci_section("fleet", "main")["wifi"], "default")
+
+    def test_names_set_under_the_old_rule_are_left_alone(self):
+        """老规则下 2.4G 和 5G 同名、已经在用的机器：升级不改名（客户的设备不掉线）。"""
+        self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
+        self.h.set_uci("fleet", "main", "wifi", "default")
+        for iface in ("default_radio0", "default_radio1"):
+            self.h.set_uci("wireless", iface, "ssid", "OWRT-4D5E6F")
+            self.h.set_uci("wireless", iface, "key", "87654321")
+        self.h.main("--wifi-init")
+        self.h.main("--health")
+        self.assertEqual([s["ssid"] for s in self.ifaces()], ["OWRT-4D5E6F", "OWRT-4D5E6F"])
+        self.assertEqual(self.h.wifi_reloads, 0)
+
+    def test_late_radio_after_customer_renamed(self):
+        """客户自己改过名字和密码以后才出现的无线：照客户的名字和密码补，不留一个默认名字、默认密码的 WiFi。"""
+        self.triband(["5.8G", "2.4G"])
+        self.assertEqual(self.h.M.wifi_set(self.h.cursor, "我家的网", "My-Home#2026"), True)
+        self.assertEqual(self.names(), {"radio0": ("我家的网", "My-Home#2026"), "radio1": ("我家的网-2.4G", "My-Home#2026")})
+        self.assertEqual(self.h.uci_section("fleet", "main")["wifi_name"], "我家的网")
+        self.add_radio("5.2G")
+        self.h.main("--health")
+        self.assertEqual(self.names()["radio2"], ("我家的网", "My-Home#2026"))
+        self.assertEqual(self.h.uci_section("fleet", "main")["wifi"], "custom")
+        # 老版本改的名字（没记主名字）：从已有的名字推出来——只剩 2.4G 可参照时，去掉后缀
+        c = self.h.cursor
+        c.delete(c, "fleet", "main", "wifi_name")
+        c.commit(c, "fleet")
+        self.h.set_uci("wireless", "default_radio2", "ssid", "OWRT-5.2G")
+        self.h.set_uci("wireless", "default_radio0", "ssid", "OWRT-5.8G")
+        self.h.main("--health")
+        self.assertEqual((self.names()["radio0"][0], self.names()["radio2"][0]), ("我家的网", "我家的网"))
+
+    def test_customer_name_that_looks_like_a_default_does_not_loop(self):
+        """客户偏偏把 WiFi 叫成 OWRT-5.2G（和编译时的默认名字一样）：不能每分钟都当成“没起名字”去改、去重启无线。"""
+        self.triband(["5.8G", "2.4G", "5.2G"])
+        self.assertEqual(self.h.M.wifi_set(self.h.cursor, "OWRT-5.2G", "My-Home#2026"), True)
+        self.assertEqual(self.names(), {"radio0": ("OWRT-5.2G", "My-Home#2026"), "radio1": ("OWRT-5.2G-2.4G", "My-Home#2026"),
+                                        "radio2": ("OWRT-5.2G", "My-Home#2026")})
+        before = self.h.wifi_reloads
+        for _ in range(3):
+            self.h.main("--health")
+        self.assertEqual(self.h.wifi_reloads, before)
+        self.assertEqual(self.names()["radio0"], ("OWRT-5.2G", "My-Home#2026"))
+        # 名字就叫前缀本身（OWRT）：5G 是 OWRT、2.4G 是 OWRT-2.4G，都像默认名字，也不动
+        self.assertEqual(self.h.M.wifi_set(self.h.cursor, "OWRT", "My-Home#2026"), True)
+        before = self.h.wifi_reloads
+        self.h.main("--health")
+        self.assertEqual((self.h.wifi_reloads, self.names()["radio1"][0]), (before, "OWRT-2.4G"))
+
+    def test_kept_wifi_is_never_renamed(self):
+        self.triband(["5.8G", "2.4G", "5.2G"])
+        self.h.set_uci("fleet", "main", "wifi", "kept")
+        self.h.main("--wifi-init")
+        self.h.main("--health")
+        self.assertEqual([s["ssid"] for s in self.ifaces()], ["OWRT-5.8G", "OWRT-2.4G", "OWRT-5.2G"])
+        self.assertEqual(self.h.wifi_reloads, 0)
+
+    def test_band_name_rule(self):
+        f = self.h.M.wifi_band_ssid
+        self.assertEqual((f("OWRT-4D5E6F", "5g"), f("OWRT-4D5E6F", "2g"), f("OWRT-4D5E6F", None)),
+                         ("OWRT-4D5E6F", "OWRT-4D5E6F-2.4G", "OWRT-4D5E6F"))
+        self.assertEqual(f("Home-2.4G", "2g"), "Home-2.4G")  # 客户起的名字自己就带了
+        long = "x" * 32
+        self.assertEqual(f(long, "2g"), "x" * 27 + "-2.4G")
+        # 汉字 3 个字节一个：截短时不能把一个字截成两半，结果不超过 32 字节
+        out = f("我" * 10 + "ab", "2g")  # 32 字节，正好截在两个字中间
+        self.assertEqual(out, "我" * 9 + "-2.4G")
+        self.assertEqual(len(out.encode()), 32)
+        out = f("a" + "我" * 10 + "b", "2g")  # 第 27 个字节落在一个字的中间：这个字整个不要
+        self.assertEqual(out, "a" + "我" * 8 + "-2.4G")
+        self.assertLessEqual(len(out.encode()), 32)
+
+    def test_wifi_info_reports_the_main_name(self):
+        self.triband(["2.4G", "5.8G"])
+        self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
+        self.h.main("--wifi-init")
+        # 报给管理页、显示在上网设置页的是主名字（5G 的），哪怕 2.4G 排在前面；第三个是 2.4G 的名字
+        self.assertEqual(tuple(self.h.M.wifi_info(self.h.cursor)), ("OWRT-4D5E6F", "87654321", "OWRT-4D5E6F-2.4G"))
+        info = self.h.to_py(self.h.M.status_info())
+        self.assertEqual((info["ssid"], info["ssid24"]), ("OWRT-4D5E6F", "OWRT-4D5E6F-2.4G"))
+
 
 class RunTests(unittest.TestCase):
     def setUp(self):
@@ -546,7 +695,7 @@ class RunTests(unittest.TestCase):
         self.assertTrue(self.last_url.startswith("http://100.64.0.9:8080/v1/config?"))
         q = self.query()
         self.assertEqual((q["ver"], q["fw"], q["build"], q["agent"], q["board"], q["ts"], q["pw"], q["err"], q["px"]),
-                         ("", FW_OLD, BUILD_OLD, "1.4.9", BOARD, "1.90.6", "1.14.4", "", ""))
+                         ("", FW_OLD, BUILD_OLD, "1.4.10", BOARD, "1.90.6", "1.14.4", "", ""))
         self.assertEqual((q["ws"], q["wk"]), ("OWRT", "12345678"))
         self.assertEqual(self.h.restarts, 1)
         self.assertEqual(self.h.dnsmasq_restarts, 1)

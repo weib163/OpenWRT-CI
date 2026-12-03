@@ -34,7 +34,11 @@ class WifiDefaultTests(unittest.TestCase):
         self.h.files["/sys/class/net/br-lan/address"] = "dc:d8:7c:4b:53:11\n"
 
     def radio(self):
-        return [s for s in self.h.uci("wireless") if s.get(".type") == "wifi-iface"][0]
+        """5G 的那个（主名字）；2.4G 的名字是主名字加 -2.4G，见 radio24。"""
+        return [s for s in self.h.uci("wireless") if s.get(".type") == "wifi-iface" and s.get("device") == "radio1"][0]
+
+    def radio24(self):
+        return [s for s in self.h.uci("wireless") if s.get(".type") == "wifi-iface" and s.get("device") == "radio0"][0]
 
     def test_factory_wifi_uses_the_shared_default_password(self):
         self.h.files[DEFAULT_FILE] = DEFAULT + "\n"
@@ -42,6 +46,7 @@ class WifiDefaultTests(unittest.TestCase):
         self.h.set_uci("fleet", "main", "wifi", "pending")
         self.assertTrue(self.h.M.wifi_apply(self.h.cursor))
         self.assertEqual((self.radio()["ssid"][-7:], self.radio()["key"]), ("-4B5311", DEFAULT))
+        self.assertEqual((self.radio24()["ssid"][-12:], self.radio24()["key"]), ("-4B5311-2.4G", DEFAULT))
         self.assertEqual(self.h.uci_section("fleet", "main")["wifi"], "default")
 
     def test_without_default_file_each_router_gets_its_own_password(self):
@@ -60,6 +65,7 @@ class WifiDefaultTests(unittest.TestCase):
         c = self.h.cursor
         self.assertEqual(self.h.M.wifi_set(c, "我家的网", "My-Home#2026"), True)
         self.assertEqual((self.radio()["ssid"], self.radio()["key"]), ("我家的网", "My-Home#2026"))
+        self.assertEqual((self.radio24()["ssid"], self.radio24()["key"]), ("我家的网-2.4G", "My-Home#2026"))
         self.assertEqual(self.h.uci_section("fleet", "main")["wifi"], "custom")
         # 改过以后不会被改回初始密码
         self.h.files[DEFAULT_FILE] = DEFAULT + "\n"
@@ -136,8 +142,10 @@ class SetupPasswordTests(unittest.TestCase):
         self.assertEqual((code, res["error"]), (400, "wifi"))
         code, res = self.h.call("wifi", body={"ssid": "home", "key": "Home-2026-ok"}, auth=tok)
         self.assertEqual(code, 200, res)
-        radio = [s for s in self.h.a.uci("wireless") if s.get(".type") == "wifi-iface"][0]
-        self.assertEqual((radio["ssid"], radio["key"]), ("home", "Home-2026-ok"))
+        radios = {s["device"]: (s["ssid"], s["key"]) for s in self.h.a.uci("wireless") if s.get(".type") == "wifi-iface"}
+        self.assertEqual(radios, {"radio1": ("home", "Home-2026-ok"), "radio0": ("home-2.4G", "Home-2026-ok")})
+        # 再打开，填好的是主名字（不带 -2.4G）
+        self.assertEqual(self.h.call("wifi", method="GET", auth=tok)[1], {"ssid": "home"})
         # 改了 WiFi 密码，管理密码不跟着变
         self.assertTrue(self.h.login(DEFAULT))
 

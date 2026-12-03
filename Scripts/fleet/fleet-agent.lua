@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.9"
+M.VERSION = "1.4.10"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -910,9 +910,128 @@ local function ap_ifaces(c)
 	return list
 end
 
--- fleet.main.wifi = pending 时设置 WiFi（无线配置还没生成就下一分钟再试）。返回 changed
+-- WiFi 名字的规则（1.4.10）：5G 的频段用“主名字”（雅典娜有 5.2G、5.8G 两个，同名，手机自己挑信号好的），
+-- 2.4G 的在主名字后面加 -2.4G，一眼分得出。出厂的主名字 = 前缀-设备码，和屏幕上的编号对得上。
+M.WIFI_24_SUFFIX = "-2.4G"
+
+local function wifi_prefix(c)
+	local prefix = c:get("fleet", "main", "wifi_prefix")
+	if type(prefix) ~= "string" or not prefix:match("^[%w_%-]+$") or #prefix > 20 then prefix = "WiFi" end
+	return prefix
+end
+
+-- 这个 AP 在哪个频段："2g"、"5g"、"6g"；查不出来返回 nil（按主名字处理）
+local function iface_band(c, s)
+	local dev = type(s.device) == "string" and s.device or nil
+	if not dev then return nil end
+	local band = c:get("wireless", dev, "band")
+	if type(band) == "string" and band ~= "" then return band:lower() end
+	local hw = c:get("wireless", dev, "hwmode") -- 老写法：11g、11a
+	if type(hw) == "string" and hw ~= "" then return hw:find("a") and "5g" or "2g" end
+	local ch = tonumber(c:get("wireless", dev, "channel"))
+	if ch then return ch <= 14 and "2g" or "5g" end
+	return nil
+end
+
+-- 主名字 base 在这个频段上叫什么。2.4G 加后缀；加了超过 32 字节就把主名字截短（不把一个汉字截成两半）
+function M.wifi_band_ssid(base, band)
+	if band ~= "2g" then return base end
+	local suffix = M.WIFI_24_SUFFIX
+	if base:sub(-#suffix):upper() == suffix:upper() then return base end -- 客户起的名字自己就带 -2.4G
+	local room = 32 - #suffix
+	if #base > room then
+		local cut = room
+		while cut > 0 do
+			local nb = base:byte(cut + 1)
+			if nb and nb >= 0x80 and nb < 0xC0 then cut = cut - 1 else break end
+		end
+		base = (base:sub(1, cut):gsub("%s+$", ""))
+		if base == "" then base = "WiFi" end
+	end
+	return base .. suffix
+end
+
+-- 编译时的默认名字（上游按频段起的）：前缀、前缀-2.4G、前缀-5.2G、前缀-5.8G、前缀-6G。
+-- 一个 AP 还叫这种名字，说明给这台起名字的时候它还没出现
+local BUILD_SUFFIX = { ["2.4G"] = true, ["5.2G"] = true, ["5.8G"] = true, ["6G"] = true }
+local function is_build_default(ssid, prefix)
+	if type(ssid) ~= "string" or ssid == "" or ssid == prefix then return true end
+	return ssid:sub(1, #prefix + 1) == prefix .. "-" and BUILD_SUFFIX[ssid:sub(#prefix + 2)] == true
+end
+
+local function set_iface(c, s, ssid, key)
+	local name = s[".name"]
+	c:set("wireless", name, "ssid", ssid)
+	c:set("wireless", name, "key", key)
+	local enc = s.encryption or "none"
+	if not (enc:match("^psk") or enc:match("^sae")) then c:set("wireless", name, "encryption", "psk2") end
+end
+
+-- 起过名字以后才冒出来的无线：雅典娜的三个频段不是同时准备好的，起名字那一刻只有先到的那个被改了名，
+-- 后到的还叫着编译时的默认名字（OWRT-2.4G、OWRT-5.2G），用着默认密码。这里每分钟看一眼，按现在的名字和密码补上。
+-- 客户自己改过名字的（custom）也补，免得家里多出一个默认名字、默认密码的 WiFi；
+-- 从老固件升级上来保持原样的（kept）不动；已经起好名字的不动（老规则下 2.4G 和 5G 同名的也不改，免得客户的设备掉线）。
+-- 返回 changed
+function M.wifi_fix(c, mode)
+	mode = mode or c:get("fleet", "main", "wifi")
+	if mode ~= "default" and mode ~= "auto" and mode ~= "random" and mode ~= "custom" then return false end
+	local prefix = wifi_prefix(c)
+	local todo, ref = {}, nil
+	for _, s in ipairs(ap_ifaces(c)) do
+		if is_build_default(s.ssid, prefix) then
+			todo[#todo + 1] = s
+		elseif not ref or (iface_band(c, ref) == "2g" and iface_band(c, s) ~= "2g") then
+			ref = s -- 照着它来：尽量挑一个不是 2.4G 的
+		end
+	end
+	if #todo == 0 then return false end
+	local base, key
+	if mode == "custom" then
+		if not ref then return false end
+		base = c:get("fleet", "main", "wifi_name")
+		if type(base) ~= "string" or base == "" or #base > 32 then
+			base = ref.ssid
+			-- 参照的是 2.4G 的：去掉后缀才是主名字
+			if iface_band(c, ref) == "2g" and #base > #M.WIFI_24_SUFFIX
+				and base:sub(-#M.WIFI_24_SUFFIX) == M.WIFI_24_SUFFIX then
+				base = base:sub(1, #base - #M.WIFI_24_SUFFIX)
+			end
+		end
+		key = ref.key
+	else
+		local mac = M.lan_mac()
+		if not mac then return false end
+		base = prefix .. "-" .. mac:sub(7):upper()
+		-- 密码照着已经起好名字的那个来（客户在后台改过密码的话，也跟着是新的）；没有可参照的就按当初的办法算
+		key = ref and ref.key
+		if not M.wifi_key_ok(key) then
+			local seed = M.wifi_seed()
+			if mode == "auto" and seed then key = M.wifi_key(seed, mac)
+			else key = M.wifi_default() or M.wifi_key(seed, mac) end
+		end
+	end
+	if not M.wifi_key_ok(key) then return false end
+	local names = {}
+	for _, s in ipairs(todo) do
+		local ssid = M.wifi_band_ssid(base, iface_band(c, s))
+		-- 算出来和现在一样的不算（客户偏偏起了个和默认名字一样的名字）：不然每分钟都重启一次无线
+		if ssid ~= s.ssid or key ~= s.key then
+			set_iface(c, s, ssid, key)
+			names[#names + 1] = ssid
+		end
+	end
+	if #names == 0 then return false end
+	c:commit("wireless")
+	M.env.log("后出现的无线补上了名字和密码：" .. table.concat(names, "、"))
+	M.env.wifi_reload()
+	return true
+end
+
+-- fleet.main.wifi = pending 时设置 WiFi（无线配置还没生成就下一分钟再试）；
+-- 已经设过的，看有没有后来才出现的无线要补（见 wifi_fix）。返回 changed
 function M.wifi_apply(c)
-	if c:get("fleet", "main", "wifi") ~= "pending" then return false end
+	local mode = c:get("fleet", "main", "wifi")
+	if mode ~= "pending" then return M.wifi_fix(c, mode) end
 	local mac = M.lan_mac()
 	local ifaces = ap_ifaces(c)
 	if not mac or #ifaces == 0 then return false end
@@ -920,20 +1039,13 @@ function M.wifi_apply(c)
 	local default = M.wifi_default()
 	local key = default or M.wifi_key(seed, mac)
 	if not key then return false end
-	local prefix = c:get("fleet", "main", "wifi_prefix")
-	if type(prefix) ~= "string" or not prefix:match("^[%w_%-]+$") or #prefix > 20 then prefix = "WiFi" end
-	local ssid = prefix .. "-" .. mac:sub(7):upper()
-	for _, s in ipairs(ifaces) do
-		local name = s[".name"]
-		c:set("wireless", name, "ssid", ssid)
-		c:set("wireless", name, "key", key)
-		local enc = s.encryption or "none"
-		if not (enc:match("^psk") or enc:match("^sae")) then c:set("wireless", name, "encryption", "psk2") end
-	end
+	local ssid = wifi_prefix(c) .. "-" .. mac:sub(7):upper()
+	for _, s in ipairs(ifaces) do set_iface(c, s, M.wifi_band_ssid(ssid, iface_band(c, s)), key) end
 	c:commit("wireless")
 	c:set("fleet", "main", "wifi", default and "default" or seed and "auto" or "random")
 	c:commit("fleet")
-	M.env.log("WiFi 已设置：" .. ssid .. (default and "（统一的初始密码，客户在上网设置页自己改）"
+	M.env.log("WiFi 已设置：" .. ssid .. "（2.4G 的是 " .. M.wifi_band_ssid(ssid, "2g") .. "）"
+		.. (default and "（统一的初始密码，客户在上网设置页自己改）"
 		or seed and "（密码按种子生成，恢复出厂不变）" or "（固件没有种子，密码随机）"))
 	M.env.wifi_reload()
 	return true
@@ -950,16 +1062,12 @@ function M.wifi_set(c, ssid, key)
 	end
 	local ifaces = ap_ifaces(c)
 	if #ifaces == 0 then return nil, "无线还没准备好，过一分钟再试" end
-	for _, s in ipairs(ifaces) do
-		local name = s[".name"]
-		c:set("wireless", name, "ssid", ssid)
-		c:set("wireless", name, "key", key)
-		local enc = s.encryption or "none"
-		if not (enc:match("^psk") or enc:match("^sae")) then c:set("wireless", name, "encryption", "psk2") end
-	end
+	-- 客户填的是主名字（5G 用）；2.4G 的自动在后面加 -2.4G
+	for _, s in ipairs(ifaces) do set_iface(c, s, M.wifi_band_ssid(ssid, iface_band(c, s)), key) end
 	c:commit("wireless")
-	-- custom：客户自己改过，屏幕上不再显示密码，以后也不会被改回初始密码
+	-- custom：客户自己改过，屏幕上不再显示密码，以后也不会被改回初始密码。主名字记下来，后出现的无线照着补
 	c:set("fleet", "main", "wifi", "custom")
+	c:set("fleet", "main", "wifi_name", ssid)
 	c:commit("fleet")
 	M.env.log("客户在上网设置页改了 WiFi 名字和密码：" .. ssid)
 	M.env.wifi_reload()
@@ -982,15 +1090,24 @@ function M.wifi_init(c)
 	return M.wifi_apply(c)
 end
 
--- 现在的 WiFi 名字和密码（第一个 AP）：报给管理页
+-- 现在的 WiFi 名字和密码：报给管理页、显示在上网设置页。主名字取 5G 的（没有 5G 的 AP 就取第一个）；
+-- 第三个返回值是 2.4G 的名字（和主名字不一样时才有）
 function M.wifi_info(c)
-	local s = ap_ifaces(c)[1]
+	local list = ap_ifaces(c)
+	local s, s24 = nil, nil
+	for _, x in ipairs(list) do
+		if iface_band(c, x) == "2g" then s24 = s24 or x else s = s or x end
+	end
+	s = s or list[1]
 	if not s then return nil, nil end
-	local ssid = type(s.ssid) == "string" and s.ssid or nil
-	local key = type(s.key) == "string" and s.key or nil
-	if ssid and (#ssid > 32 or ssid:find("%c")) then ssid = nil end
-	if key and (#key > 64 or key:find("%c")) then key = nil end
-	return ssid, key
+	local function clean(v, max)
+		if type(v) ~= "string" or #v > max or v:find("%c") then return nil end
+		return v
+	end
+	local ssid, key = clean(s.ssid, 32), clean(s.key, 64)
+	local ssid24 = s24 and clean(s24.ssid, 32) or nil
+	if ssid24 == ssid then ssid24 = nil end
+	return ssid, key, ssid24
 end
 
 -- ------------------------------------------------------------ 运行环境（测试时替换）
@@ -2905,7 +3022,7 @@ function M.status_info()
 	local c = M.env.cursor()
 	local ts = tailscale_status()
 	local state = M.read_json(M.STATE_FILE) or {}
-	local ssid = M.wifi_info(c)
+	local ssid, _, ssid24 = M.wifi_info(c)
 	local pay = M.read_json(M.PAY_DIR .. "/info.json")
 	local support = M.read_json(M.SUPPORT_INFO)
 	local files = array()
@@ -2930,6 +3047,7 @@ function M.status_info()
 		tz = type(state.tz_label) == "string" and state.tz_label or "",
 		tz_zone = type(state.tz_zone) == "string" and state.tz_zone or "",
 		ssid = ssid or "",
+		ssid24 = ssid24 or "", -- 2.4G 的名字（和上面不一样时才有）
 		pay_text = (pay and type(pay.text) == "string") and pay.text or "",
 		contact = (pay and type(pay.contact) == "string") and pay.contact or "",
 		support_url = (M.env.exists(M.SUPPORT_QR) and type(support) == "table" and type(support.url) == "string")

@@ -13,7 +13,7 @@
 #   9. 代理：sing-box 由 fleet-proxy 服务运行（家里设备：国内直连，海外 → VPN 节点；服务器再把每个客户
 #      转到他自己的住宅 IP，住宅 IP 的账号密码不进路由器），国内名单（geosite-cn / geoip-cn）编译时打包；
 #      防火墙不许家里设备绕开代理直接上网（断网保护）
-#  10. WiFi：每台独立的名字（前缀-设备码）；密码出厂是统一的初始密码（WRT_WORD），客户在上网设置页自己改。
+#  10. WiFi：每台独立的名字（5G 的是 前缀-设备码，2.4G 的在后面加 -2.4G）；密码出厂是统一的初始密码（WRT_WORD），客户在上网设置页自己改。
 #      没设 WRT_WORD 时按种子（GitHub Secret WIFI_SEED）给每台算不同的密码
 #  11. 升级时保留 fleet 的设置和上次的代理配置（升级后马上用上，不用等第一次同步）
 #  12. 上网设置页：家里打开 http://路由器地址 看状态、收款码、点“我已付款”，用 WiFi 密码登录后改宽带设置、
@@ -77,7 +77,8 @@ config agent 'main'
 	option temp_alert '90'
 	# 0 = 不接受批量升级
 	option ota '1'
-	# WiFi 名字 = 前缀-设备码。另有 wifi 一项由脚本记录：pending 待设置，auto 按种子设好，random 随机设好，kept 老机器保持原样
+	# WiFi 名字：5G 的 = 前缀-设备码，2.4G 的再加 -2.4G。另有 wifi 一项由脚本记录：pending 待设置，default 统一初始密码设好，
+	# auto 按种子设好，random 随机设好，custom 客户自己改过（主名字记在 wifi_name），kept 老机器保持原样
 	option wifi_prefix '$WIFI_PREFIX'
 EOF
 echo "WiFi 名字前缀：$WIFI_PREFIX"
@@ -179,7 +180,7 @@ else
 	echo "WRT_WORD 未设置：WiFi 密码按种子每台不同，上网设置页用 WiFi 密码登录。"
 fi
 
-# WiFi 名字和密码：刷机或恢复出厂后第一次开机设置（无线配置还没生成的话，fleet-agent --health 每分钟补）
+# WiFi 名字和密码：刷机或恢复出厂后第一次开机设置（无线配置还没生成、或者有的频段后出现，fleet-agent --health 每分钟补）
 cat > "$FILES_DIR/etc/uci-defaults/93-fleet-wifi" <<'EOF'
 #!/bin/sh
 /usr/bin/fleet-agent --wifi-init

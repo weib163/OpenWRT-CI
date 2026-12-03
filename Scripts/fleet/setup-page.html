@@ -176,6 +176,7 @@ footer{text-align:center;font-size:12px;color:var(--mut);padding-top:2px}
 
 <details id="wificard"><summary>WiFi 名字和密码</summary><div class="in">
 <p class="small mut">改完以后，所有连着这台 WiFi 的设备都会断开，要用新的名字和密码重新连。密码 8 到 63 位，用英文字母、数字和常见符号。</p>
+<p class="small mut">这里填的名字是 5G 用的；2.4G 的名字自动在后面加上“-2.4G”，密码一样。</p>
 <label for="wf-ssid" class="lab">WiFi 名字</label><input id="wf-ssid" maxlength="32" autocomplete="off">
 <label for="wf-key" class="lab">新的 WiFi 密码</label><input id="wf-key" type="text" maxlength="63" autocomplete="off" autocapitalize="none" spellcheck="false">
 <div class="btns"><button class="primary" id="wfsave">保存 WiFi 设置</button></div><div class="msg" id="wfmsg"></div>
@@ -268,7 +269,7 @@ function renderStatus(s){
     box.append(row("到期",fmtDate(s.expire_at)+(left>=0?"（还剩 "+left+" 天）":"（已过期）"),left<0?"bad":left<=7?"warn":""))}
   if(s.tz)box.append(row("时区",(s.tz_zone?s.tz_zone.replace(/_/g," ")+"，":"")+s.tz+"：请把手机、电脑的时区改成这个",""));
   box.append(row("管理通道",s.ts_up?"正常":"没连上",s.ts_up?"ok":"warn"));
-  if(s.ssid)box.append(row("WiFi 名字",s.ssid));
+  if(s.ssid)box.append(row("WiFi 名字",s.ssid+(s.ssid24?"（2.4G 的叫 "+s.ssid24+"）":"")));
   $("foot").textContent="固件 "+(s.firmware||"-");
   renderPay(s);
   $("passnote").classList.toggle("hide",!s.default_pass);$("passtag").classList.toggle("hide",!s.default_pass);
@@ -390,7 +391,7 @@ $("wfsave").onclick=async()=>{
   const ssid=$("wf-ssid").value.trim(),key=$("wf-key").value;
   if(!ssid){say("wfmsg","WiFi 名字不能空着","bad");return}
   if(key.length<8){say("wfmsg","WiFi 密码至少 8 位","bad");return}
-  if(!confirm("WiFi 改成“"+ssid+"”，密码改成“"+key+"”？保存后所有设备都要用新的重新连。"))return;
+  if(!confirm("WiFi 改成“"+ssid+"”（2.4G 的在后面加 -2.4G），密码改成“"+key+"”？保存后所有设备都要用新的重新连。"))return;
   $("wfsave").disabled=true;
   const r=await api("wifi",{json:{ssid:ssid,key:key}});$("wfsave").disabled=false;
   if(r.ok){say("wfmsg","已保存。WiFi 正在重启，请用新的名字和密码重新连接。","ok");$("wf-key").value=""}
