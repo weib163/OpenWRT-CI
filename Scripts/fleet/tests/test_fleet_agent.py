@@ -633,6 +633,38 @@ class WifiTests(unittest.TestCase):
         self.h.main("--health")
         self.assertEqual((self.h.wifi_reloads, self.names()["radio1"][0]), (before, "OWRT-2.4G"))
 
+    def test_upgrade_renames_owrt_to_new_prefix(self):
+        """1.4.10：固件前缀换成 Orbyn，升级上来的老机器（老配置里还是 OWRT）开机时改名，密码不变。"""
+        self.triband(["5.8G", "2.4G", "5.2G"])
+        for iface, name in (("default_radio0", "OWRT-4D5E6F"), ("default_radio1", "OWRT-2.4G"), ("default_radio2", "OWRT-5.2G")):
+            self.h.set_uci("wireless", iface, "ssid", name)
+            self.h.set_uci("wireless", iface, "key", "87654321")
+        self.h.set_uci("fleet", "main", "wifi", "default")
+        self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
+        self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
+        self.h.main("--wifi-init")
+        self.assertEqual(self.names(), {"radio0": ("Orbyn-4D5E6F", "87654321"), "radio1": ("Orbyn-2.4G", "87654321"),
+                                        "radio2": ("Orbyn-5.2G", "87654321")})
+        self.assertEqual(self.h.uci_section("fleet", "main")["wifi_prefix"], "Orbyn")
+        self.assertEqual(self.h.wifi_reloads, 1)
+        self.h.main("--health")  # 改完以后不再动
+        self.h.main("--wifi-init")
+        self.assertEqual(self.h.wifi_reloads, 1)
+        self.assertEqual(self.names()["radio1"][0], "Orbyn-2.4G")
+
+    def test_prefix_change_leaves_customer_names(self):
+        self.triband(["5.8G", "2.4G"])
+        self.assertEqual(self.h.M.wifi_set(self.h.cursor, "我家的网", "My-Home#2026"), True)
+        self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
+        self.h.main("--wifi-init")
+        self.assertEqual(self.names(), {"radio0": ("我家的网", "My-Home#2026"), "radio1": ("我家的网-2.4G", "My-Home#2026")})
+
+    def test_fresh_flash_uses_new_prefix(self):
+        self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
+        self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
+        self.h.main("--wifi-init")
+        self.assertEqual(sorted(s["ssid"] for s in self.ifaces()), ["Orbyn-2.4G", "Orbyn-4D5E6F"])
+
     def test_kept_wifi_is_never_renamed(self):
         self.triband(["5.8G", "2.4G", "5.2G"])
         self.h.set_uci("fleet", "main", "wifi", "kept")

@@ -856,6 +856,7 @@ M.SEED_FILE = "/etc/fleet/wifi-seed"
 -- 统一的初始密码（1.4.7）：固件带了 /etc/fleet/wifi-default 就所有机器出厂用它（上网设置页的初始登录密码也是它），
 -- 客户登录上网设置页后自己改。没带这个文件才按种子算每台不同的密码。
 M.WIFI_DEFAULT_FILE = "/etc/fleet/wifi-default"
+M.WIFI_PREFIX_FILE = "/etc/fleet/wifi-prefix" -- 这版固件的 WiFi 名字前缀（1.4.10）
 M.WIFI_CHARS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ" -- 32 个：不用 0 O 1 I
 
 -- br-lan 的 MAC，12 位小写；读不到返回 nil
@@ -1114,8 +1115,44 @@ function M.wifi_set(c, ssid, key)
 	return true
 end
 
+-- 固件换了 WiFi 名字前缀（1.4.10：OWRT → Orbyn）：升级上来时老配置里还是旧前缀，按老板的要求一律改名
+-- （客户自己改过名字的 custom 不动）。出厂规则下的名字和编译时的默认名字都换成新前缀，密码不变。返回 changed
+function M.wifi_migrate_prefix(c)
+	local want = (M.env.read(M.WIFI_PREFIX_FILE) or ""):gsub("%s", "")
+	if want == "" or not want:match("^[%w_%-]+$") or #want > 20 then return false end
+	local old = wifi_prefix(c)
+	if old == want then return false end
+	c:set("fleet", "main", "wifi_prefix", want)
+	c:commit("fleet")
+	local mode = c:get("fleet", "main", "wifi")
+	if mode == "custom" or mode == nil or mode == "" or mode == "pending" then return false end
+	local all = ap_ifaces(c)
+	local two = count_fives(c, all) >= 2
+	local mac = M.lan_mac()
+	local code = mac and mac:sub(7):upper() or nil
+	local names = {}
+	for _, s in ipairs(all) do
+		local ssid = type(s.ssid) == "string" and s.ssid or ""
+		local ours = ssid == old or ssid:sub(1, #old + 1) == old .. "-"
+		if ours and code then
+			local new = factory_ssid(c, s, want, code, two)
+			if new ~= ssid then
+				c:set("wireless", s[".name"], "ssid", new)
+				names[#names + 1] = new
+			end
+		end
+	end
+	if mode == "kept" then c:set("fleet", "main", "wifi", "default"); c:commit("fleet") end
+	if #names == 0 then return false end
+	c:commit("wireless")
+	M.env.log("WiFi 名字前缀从 " .. old .. " 改成 " .. want .. "：" .. table.concat(names, "、"))
+	M.env.wifi_reload()
+	return true
+end
+
 -- 刷机/恢复出厂后第一次开机（uci-defaults）调用：从老固件（装过 PassWall 2）升级上来的保持原来的 WiFi
 function M.wifi_init(c)
+	M.wifi_migrate_prefix(c)
 	local mode = c:get("fleet", "main", "wifi")
 	if mode == nil or mode == "" then
 		if M.env.exists("/etc/config/passwall2") then

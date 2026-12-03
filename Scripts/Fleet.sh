@@ -82,6 +82,8 @@ config agent 'main'
 	option wifi_prefix '$WIFI_PREFIX'
 EOF
 echo "WiFi 名字前缀：$WIFI_PREFIX"
+# 这版固件的 WiFi 名字前缀另存一份：升级上来时老配置里的前缀会被保留，fleet-agent --wifi-init 看到两边不一样就改名
+printf '%s\n' "$WIFI_PREFIX" > "$FILES_DIR/etc/fleet/wifi-prefix"
 
 # WiFi 密码种子：密码 = 种子 + MAC 算出来，每台固定、恢复出厂不变。种子要和签名私钥一样备份好
 SEED="$(printf '%s' "$WIFI_SEED" | tr -d '\r\n')"
