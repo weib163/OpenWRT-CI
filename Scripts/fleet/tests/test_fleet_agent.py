@@ -681,6 +681,49 @@ class WifiTests(unittest.TestCase):
         self.assertEqual(self.names(), {"radio0": ("Orbyn-4D5E6F", "87654321"), "radio1": ("Orbyn-2.4G", "87654321"),
                                         "radio2": ("Orbyn-5.2G", "87654321")})
 
+    def arthur(self, ifaces_on_5g=1):
+        """亚瑟：一个 2.4G、一个 5G（信道 36，看着像 5.2G），5G 上可能挂不止一个 WiFi。"""
+        self.triband(["2.4G", "5.2G"])
+        c = self.h.cursor
+        for n in range(1, ifaces_on_5g):
+            iface = "wifinet%d" % n
+            c.set(c, "wireless", iface, "wifi-iface")
+            for k, v in (("device", "radio2"), ("network", "lan"), ("mode", "ap"), ("ssid", "OWRT-5.2G"),
+                         ("encryption", "psk2+ccmp"), ("key", "12345678")):
+                c.set(c, "wireless", iface, k, v)
+        c.commit(c, "wireless")
+
+    def test_arthur_single_five_gets_code(self):
+        """1.4.12：亚瑟只有一个 5G，带设备码；5G 上挂两个 WiFi 也一样，不能当成 5.2G。"""
+        for extra in (1, 2):
+            with self.subTest(ifaces=extra):
+                self.setUp()
+                self.arthur(extra)
+                self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
+                self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
+                self.h.main("--wifi-init")
+                got = sorted(s["ssid"] for s in self.ifaces())
+                self.assertEqual(got, sorted(["Orbyn-2.4G"] + ["Orbyn-4D5E6F"] * extra))
+                self.assertEqual(self.h.M.wifi_info(self.h.cursor)[0], "Orbyn-4D5E6F")
+
+    def test_arthur_wrongly_named_fixes_itself(self):
+        """1.4.11 把亚瑟的 5G 起成了 Orbyn-5.2G：升级后每分钟的检查把它改回 Orbyn-设备码，密码不变。"""
+        self.arthur(2)
+        c = self.h.cursor
+        for iface in ("default_radio1",):
+            c.set(c, "wireless", iface, "ssid", "Orbyn-2.4G")
+        for iface in ("default_radio2", "wifinet1"):
+            c.set(c, "wireless", iface, "ssid", "Orbyn-5.2G")
+        for iface in ("default_radio1", "default_radio2", "wifinet1"):
+            c.set(c, "wireless", iface, "key", "87654321")
+        c.commit(c, "wireless")
+        for k, v in (("wifi", "default"), ("wifi_prefix", "Orbyn"), ("wifi_rebrand", "Orbyn")):
+            self.h.set_uci("fleet", "main", k, v)
+        self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
+        self.h.main("--health")
+        got = sorted((s["ssid"], s["key"]) for s in self.ifaces())
+        self.assertEqual(got, [("Orbyn-2.4G", "87654321"), ("Orbyn-4D5E6F", "87654321"), ("Orbyn-4D5E6F", "87654321")])
+
     def test_fresh_flash_uses_new_prefix(self):
         self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
         self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
@@ -777,7 +820,7 @@ class RunTests(unittest.TestCase):
         self.assertTrue(self.last_url.startswith("http://100.64.0.9:8080/v1/config?"))
         q = self.query()
         self.assertEqual((q["ver"], q["fw"], q["build"], q["agent"], q["board"], q["ts"], q["pw"], q["err"], q["px"]),
-                         ("", FW_OLD, BUILD_OLD, "1.4.11", BOARD, "1.90.6", "1.14.4", "", ""))
+                         ("", FW_OLD, BUILD_OLD, "1.4.12", BOARD, "1.90.6", "1.14.4", "", ""))
         self.assertEqual((q["ws"], q["wk"]), ("OWRT", "12345678"))
         self.assertEqual(self.h.restarts, 1)
         self.assertEqual(self.h.dnsmasq_restarts, 1)

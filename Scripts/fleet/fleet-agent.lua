@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.11"
+M.VERSION = "1.4.12"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -936,14 +936,18 @@ local function iface_band(c, s)
 end
 
 -- 5G 的这个是低段（5.2G，信道 36-64）还是高段（5.8G，信道 100 以上）："low"、"high"；看不出来返回 nil
-local function five_part(c, s)
-	local dev = type(s.device) == "string" and s.device or nil
-	local ch = dev and tonumber(c:get("wireless", dev, "channel"))
-	if not ch and dev then -- 信道是 auto：看可用信道表的第一个
+local function five_ch(c, dev)
+	local ch = tonumber(c:get("wireless", dev, "channel"))
+	if not ch then -- 信道是 auto：看可用信道表的第一个
 		local list = c:get("wireless", dev, "channels")
 		if type(list) == "table" then list = list[1] end
 		ch = tonumber(tostring(list or ""):match("^%s*(%d+)"))
 	end
+	return ch
+end
+local function five_part(c, s)
+	local dev = type(s.device) == "string" and s.device or nil
+	local ch = dev and five_ch(c, dev)
 	if ch then return ch >= 100 and "high" or "low" end
 	local ssid = type(s.ssid) == "string" and s.ssid or ""
 	if ssid:sub(-5) == "-5.2G" then return "low" end
@@ -952,17 +956,37 @@ local function five_part(c, s)
 end
 
 -- 出厂时这个 AP 叫什么：2.4G → 前缀-2.4G；有两个 5G 时低段 → 前缀-5.2G；其余（5.8G、只有一个的 5G、看不出来的）→ 前缀-设备码
-local function factory_ssid(c, s, prefix, code, two_fives)
+-- low：叫“前缀-5.2G”的那个 5G 无线（radio 名），见 low_five；其余 5G 都带设备码
+local function factory_ssid(c, s, prefix, code, low)
 	local band = iface_band(c, s)
 	if band == "2g" then return prefix .. M.WIFI_24_SUFFIX end
-	if band == "5g" and two_fives and five_part(c, s) == "low" then return prefix .. "-5.2G" end
+	if band == "5g" and low and s.device == low then return prefix .. "-5.2G" end
 	return prefix .. "-" .. code
 end
 
-local function count_fives(c, list)
-	local n = 0
-	for _, s in ipairs(list) do if iface_band(c, s) == "5g" then n = n + 1 end end
-	return n
+-- 两个 5G 的机型（雅典娜）里叫“前缀-5.2G”的那个无线（radio 名）。按无线个数算，不按 WiFi 个数算：
+-- 亚瑟只有一个 5G，上面挂了两个 WiFi 也还是只有一个 5G，那个 5G 带设备码（1.4.12 修：以前按 WiFi 个数算，
+-- 亚瑟的 5G 被当成了 5.2G）。两个 5G 都看着像 5.2G 的，只挑信道小的那个，保证总有一个带设备码
+local function low_five(c, list)
+	local devs, seen = {}, {}
+	for _, s in ipairs(list) do
+		local dev = s.device
+		if iface_band(c, s) == "5g" and type(dev) == "string" and not seen[dev] then
+			seen[dev] = true
+			devs[#devs + 1] = {dev = dev, part = five_part(c, s), ch = five_ch(c, dev) or 0}
+		end
+	end
+	if #devs < 2 then return nil end
+	local pick
+	for _, d in ipairs(devs) do
+		if d.part == "low" and (not pick or d.ch < pick.ch) then pick = d end
+	end
+	local highs = 0
+	for _, d in ipairs(devs) do if d.part ~= "low" then highs = highs + 1 end end
+	if pick and highs == 0 then -- 都像 5.2G：信道最小的那个才是，别的带设备码
+		for _, d in ipairs(devs) do if d.ch < pick.ch then pick = d end end
+	end
+	return pick and pick.dev or nil
 end
 
 -- 主名字 base 在这个频段上叫什么。2.4G 加后缀；加了超过 32 字节就把主名字截短（不把一个汉字截成两半）
@@ -1009,7 +1033,7 @@ function M.wifi_fix(c, mode)
 	if mode ~= "default" and mode ~= "auto" and mode ~= "random" and mode ~= "custom" then return false end
 	local prefix = wifi_prefix(c)
 	local all = ap_ifaces(c)
-	local two = count_fives(c, all) >= 2
+	local two = low_five(c, all)
 	local mac = M.lan_mac()
 	local code = mac and mac:sub(7):upper() or nil
 	local todo, ref = {}, nil
@@ -1081,7 +1105,7 @@ function M.wifi_apply(c)
 	if not key then return false end
 	local prefix = wifi_prefix(c)
 	local ssid = prefix .. "-" .. mac:sub(7):upper()
-	local two = count_fives(c, ifaces) >= 2
+	local two = low_five(c, ifaces)
 	for _, s in ipairs(ifaces) do set_iface(c, s, factory_ssid(c, s, prefix, mac:sub(7):upper(), two), key) end
 	c:commit("wireless")
 	c:set("fleet", "main", "wifi", default and "default" or seed and "auto" or "random")
@@ -1133,7 +1157,7 @@ function M.wifi_migrate_prefix(c)
 	local mac = M.lan_mac()
 	if #all == 0 or not mac then return false end
 	local code = mac:sub(7):upper()
-	local two = count_fives(c, all) >= 2
+	local two = low_five(c, all)
 	local names = {}
 	for _, s in ipairs(all) do
 		local new = factory_ssid(c, s, want, code, two)
@@ -1175,10 +1199,10 @@ end
 function M.wifi_info(c)
 	local list = ap_ifaces(c)
 	local s, s24 = nil, nil
-	local low
+	local low, lowdev = nil, low_five(c, list)
 	for _, x in ipairs(list) do
 		if iface_band(c, x) == "2g" then s24 = s24 or x
-		elseif five_part(c, x) == "low" then low = low or x
+		elseif lowdev and x.device == lowdev then low = low or x
 		else s = s or x end
 	end
 	s = s or low or list[1] -- 主名字取带设备码的那个（5.8G）
