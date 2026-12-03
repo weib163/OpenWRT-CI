@@ -724,6 +724,55 @@ class WifiTests(unittest.TestCase):
         got = sorted((s["ssid"], s["key"]) for s in self.ifaces())
         self.assertEqual(got, [("Orbyn-2.4G", "87654321"), ("Orbyn-4D5E6F", "87654321"), ("Orbyn-4D5E6F", "87654321")])
 
+    def hw(self, radio, phy, freqs):
+        self.h.exec_map["phyname %s " % radio] = phy + "\n"
+        self.h.exec_map["iw phy %s info" % phy] = "Wiphy %s\n\tBand 2:\n\t\tFrequencies:\n" % phy + "".join(
+            "\t\t\t* %d.0 MHz [%d] (23.0 dBm)%s\n" % (f, (f - 5000) // 5, " (disabled)" if dis else "") for f, dis in freqs)
+
+    def test_athena_both_fives_on_36_uses_hardware(self):
+        """1.4.12：雅典娜两个 5G 的配置信道都是 36（看着都像 5.2G），1.4.11 把两个都叫成 Orbyn-5.2G，
+        带设备码的没了。现在看硬件能用的频率认哪个是 5.8G。"""
+        self.triband(["5.8G", "2.4G", "5.2G"])
+        c = self.h.cursor
+        c.set(c, "wireless", "radio0", "channel", "36")
+        c.commit(c, "wireless")
+        self.hw("radio0", "phy0", [(5180, True), (5745, False), (5825, False)])   # 5.8G
+        self.hw("radio2", "phy2", [(5180, False), (5320, False), (5745, True)])   # 5.2G
+        self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
+        self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
+        self.h.main("--wifi-init")
+        self.assertEqual({k: v[0] for k, v in self.names().items()},
+                         {"radio0": "Orbyn-4D5E6F", "radio1": "Orbyn-2.4G", "radio2": "Orbyn-5.2G"})
+
+    def test_athena_both_named_52_fixes_itself(self):
+        """1.4.11 已经把雅典娜两个 5G 都起成 Orbyn-5.2G 的：升级后每分钟的检查把 5.8G 那个改成 Orbyn-设备码，密码不变。"""
+        self.triband(["5.8G", "2.4G", "5.2G"])
+        c = self.h.cursor
+        c.set(c, "wireless", "radio0", "channel", "36")
+        for iface, name in (("default_radio0", "Orbyn-5.2G"), ("default_radio1", "Orbyn-2.4G"), ("default_radio2", "Orbyn-5.2G")):
+            c.set(c, "wireless", iface, "ssid", name)
+            c.set(c, "wireless", iface, "key", "87654321")
+        c.commit(c, "wireless")
+        for k, v in (("wifi", "default"), ("wifi_prefix", "Orbyn"), ("wifi_rebrand", "Orbyn")):
+            self.h.set_uci("fleet", "main", k, v)
+        self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
+        self.hw("radio0", "phy0", [(5745, False), (5825, False)])
+        self.hw("radio2", "phy2", [(5180, False), (5320, False)])
+        self.h.main("--health")
+        self.assertEqual(self.names(), {"radio0": ("Orbyn-4D5E6F", "87654321"), "radio1": ("Orbyn-2.4G", "87654321"),
+                                        "radio2": ("Orbyn-5.2G", "87654321")})
+
+    def test_athena_no_hardware_info_still_one_code(self):
+        """读不到硬件、两个 5G 信道又都是 36：至少留一个带设备码，不能两个都叫 5.2G。"""
+        self.triband(["5.8G", "2.4G", "5.2G"])
+        c = self.h.cursor
+        c.set(c, "wireless", "radio0", "channel", "36")
+        c.commit(c, "wireless")
+        self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
+        self.h.main("--wifi-init")
+        fives = sorted(v[0] for k, v in self.names().items() if k != "radio1")
+        self.assertEqual(fives, ["Orbyn-4D5E6F", "Orbyn-5.2G"])
+
     def test_fresh_flash_uses_new_prefix(self):
         self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
         self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
@@ -1636,6 +1685,12 @@ class PortalTests(unittest.TestCase):
         self.assertIn("…ee:01 iPhone-Li", text)
         self.assertIn("选了不再提示", text)
         self.assertNotIn("aa:bb:cc:dd:ee:01", text)  # MAC 只留后几位
+
+    def test_diagnose_shows_wifi(self):
+        text = self.h.M.diagnose()
+        self.assertIn("== WiFi ==", text)
+        self.assertIn("radio0：", text)
+        self.assertNotIn("12345678", text)  # 不显示密码
 
     def test_portal_due_and_record(self):
         M, h = self.h.M, self.h

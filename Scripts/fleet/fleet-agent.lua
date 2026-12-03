@@ -945,8 +945,35 @@ local function five_ch(c, dev)
 	end
 	return ch
 end
+-- 这个无线硬件上能用的 5G 频率（MHz，去掉 disabled 的）：最小、最大。读不出来返回 nil（下一分钟再读）
+local five_hw_cache = {}
+local function five_hw(dev)
+	if five_hw_cache[dev] ~= nil then return five_hw_cache[dev] or nil end
+	if not dev:match("^[%w_%-]+$") then return nil end
+	local phy = (M.env.exec("iwinfo nl80211 phyname " .. dev .. " 2>/dev/null") or ""):match("(phy%d+)")
+	if not phy then return nil end
+	local lo, hi
+	for line in (M.env.exec("iw phy " .. phy .. " info 2>/dev/null") or ""):gmatch("[^\n]+") do
+		local f = tonumber(line:match("^%s*%*%s*(%d+)[%.%d]*%s*MHz"))
+		if f and f >= 5000 and f < 5950 and not line:find("disabled") then
+			lo = (not lo or f < lo) and f or lo
+			hi = (not hi or f > hi) and f or hi
+		end
+	end
+	five_hw_cache[dev] = lo and {lo, hi} or false
+	return lo and five_hw_cache[dev] or nil
+end
+M._five_hw_reset = function() five_hw_cache = {} end
+
+-- 5G 的高低：先看硬件（雅典娜的两个 5G 各管一段：只到 5.3G 左右的是 5.2G，从 5.7G 起的是 5.8G），
+-- 硬件看不出来再看配置里的信道，最后看现在的名字
 local function five_part(c, s)
 	local dev = type(s.device) == "string" and s.device or nil
+	local hw = dev and five_hw(dev)
+	if hw then
+		if hw[2] < 5500 then return "low" end
+		if hw[1] >= 5500 then return "high" end
+	end
 	local ch = dev and five_ch(c, dev)
 	if ch then return ch >= 100 and "high" or "low" end
 	local ssid = type(s.ssid) == "string" and s.ssid or ""
@@ -985,6 +1012,14 @@ local function low_five(c, list)
 	for _, d in ipairs(devs) do if d.part ~= "low" then highs = highs + 1 end end
 	if pick and highs == 0 then -- 都像 5.2G：信道最小的那个才是，别的带设备码
 		for _, d in ipairs(devs) do if d.ch < pick.ch then pick = d end end
+	end
+	if not pick then -- 都像 5.8G 或者看不出来：硬件频率最低的（再不行信道最小的）叫 5.2G，别的带设备码
+		for _, d in ipairs(devs) do
+			local hw, phw = five_hw(d.dev), pick and five_hw(pick.dev)
+			local a = hw and hw[1] or d.ch
+			local b = pick and (phw and phw[1] or pick.ch)
+			if not pick or a < b then pick = d end
+		end
 	end
 	return pick and pick.dev or nil
 end
@@ -2405,6 +2440,30 @@ function M.diagnose()
 		M.env.exec("nft list table inet " .. M.PROBE_NFT_TABLE .. " >/dev/null 2>&1 && echo ok"):match("ok") and "在" or "没了",
 		trim(M.env.exec("nft list set inet " .. M.PROBE_NFT_TABLE .. " hosts 2>/dev/null | grep -o '[0-9]*\\.[0-9]*\\.[0-9]*\\.[0-9]*' | wc -l")))
 		.. table.concat(ptxt, "\n"))
+	do -- WiFi：每个无线是哪个频段、硬件能用的频率、配置的信道、开没开，上面挂的 WiFi 名字（不显示密码）
+		local c = M.env.cursor()
+		local wtxt = {}
+		local ok, w = pcall(json().parse, M.env.exec("ubus call network.wireless status 2>/dev/null"))
+		w = (ok and type(w) == "table") and w or {}
+		local list = ap_ifaces(c)
+		local low = low_five(c, list)
+		c:foreach("wireless", "wifi-device", function(d)
+			local dev = d[".name"]
+			local hw = five_hw(dev)
+			local st = type(w[dev]) == "table" and w[dev] or {}
+			local names = {}
+			for _, s in ipairs(list) do
+				if s.device == dev then names[#names + 1] = tostring(s.ssid) .. (s.disabled == "1" and "（关）" or "") end
+			end
+			wtxt[#wtxt + 1] = string.format("%s：%s，信道 %s，硬件 %s，%s%s；%s", dev, tostring(d.band or d.hwmode or "?"),
+				tostring(d.channel or "?"), hw and (hw[1] .. "-" .. hw[2] .. "MHz") or "看不到",
+				st.up == true and "在广播" or "没在广播", d.disabled == "1" and "（关）" or "",
+				#names > 0 and table.concat(names, "、") or "没有 WiFi")
+		end)
+		add("WiFi", string.format("记录 %s，前缀 %s，统一 %s，5.2G 是 %s\n",
+			tostring(c:get("fleet", "main", "wifi")), tostring(c:get("fleet", "main", "wifi_prefix")),
+			tostring(c:get("fleet", "main", "wifi_rebrand")), tostring(low or "（没有）")) .. table.concat(wtxt, "\n"))
+	end
 	add("DNS", sh("nslookup www.baidu.com 127.0.0.1", 6) .. "\n" .. sh("nslookup www.google.com 127.0.0.1", 6))
 	add("国内", sh("ping -c 3 -W 2 223.5.5.5", 3) .. "\n百度："
 		.. sh("curl -s -o /dev/null -m 10 -w '%{http_code} %{time_total}s' https://www.baidu.com", 1))
