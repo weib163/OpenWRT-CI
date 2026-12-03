@@ -46,7 +46,7 @@ class WifiDefaultTests(unittest.TestCase):
         self.h.set_uci("fleet", "main", "wifi", "pending")
         self.assertTrue(self.h.M.wifi_apply(self.h.cursor))
         self.assertEqual((self.radio()["ssid"][-7:], self.radio()["key"]), ("-4B5311", DEFAULT))
-        self.assertEqual((self.radio24()["ssid"][-12:], self.radio24()["key"]), ("-4B5311-2.4G", DEFAULT))
+        self.assertEqual((self.radio24()["ssid"], self.radio24()["key"]), ("OWRT-2.4G", DEFAULT))
         self.assertEqual(self.h.uci_section("fleet", "main")["wifi"], "default")
 
     def test_without_default_file_each_router_gets_its_own_password(self):

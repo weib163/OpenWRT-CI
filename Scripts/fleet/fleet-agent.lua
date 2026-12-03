@@ -910,8 +910,9 @@ local function ap_ifaces(c)
 	return list
 end
 
--- WiFi 名字的规则（1.4.10）：5G 的频段用“主名字”（雅典娜有 5.2G、5.8G 两个，同名，手机自己挑信号好的），
--- 2.4G 的在主名字后面加 -2.4G，一眼分得出。出厂的主名字 = 前缀-设备码，和屏幕上的编号对得上。
+-- WiFi 名字的规则（1.4.10）：5G 的频段用“主名字”（雅典娜有 5.2G、5.8G 两个，同名，手机自己挑信号好的）。
+-- 出厂的主名字 = 前缀-设备码，和屏幕上的编号对得上；出厂的 2.4G 就叫 前缀-2.4G（不带设备码，按老板的要求）。
+-- 客户自己改过名字的，2.4G 是他起的名字后面加 -2.4G。
 M.WIFI_24_SUFFIX = "-2.4G"
 
 local function wifi_prefix(c)
@@ -978,7 +979,11 @@ function M.wifi_fix(c, mode)
 	local prefix = wifi_prefix(c)
 	local todo, ref = {}, nil
 	for _, s in ipairs(ap_ifaces(c)) do
-		if is_build_default(s.ssid, prefix) then
+		-- 出厂的 2.4G 本来就叫 前缀-2.4G，和编译时的默认名字一样：密码不是编译时的默认密码，就当已经起好了
+		-- （不然客户在后台单独改过 2.4G 的密码，会被改回去）
+		local done24 = mode ~= "custom" and s.ssid == prefix .. M.WIFI_24_SUFFIX and iface_band(c, s) == "2g"
+			and M.wifi_key_ok(s.key) and s.key ~= "12345678"
+		if is_build_default(s.ssid, prefix) and not done24 then
 			todo[#todo + 1] = s
 		elseif not ref or (iface_band(c, ref) == "2g" and iface_band(c, s) ~= "2g") then
 			ref = s -- 照着它来：尽量挑一个不是 2.4G 的
@@ -1013,7 +1018,8 @@ function M.wifi_fix(c, mode)
 	if not M.wifi_key_ok(key) then return false end
 	local names = {}
 	for _, s in ipairs(todo) do
-		local ssid = M.wifi_band_ssid(base, iface_band(c, s))
+		local band = iface_band(c, s)
+		local ssid = (mode ~= "custom" and band == "2g") and prefix .. M.WIFI_24_SUFFIX or M.wifi_band_ssid(base, band)
 		-- 算出来和现在一样的不算（客户偏偏起了个和默认名字一样的名字）：不然每分钟都重启一次无线
 		if ssid ~= s.ssid or key ~= s.key then
 			set_iface(c, s, ssid, key)
@@ -1039,12 +1045,16 @@ function M.wifi_apply(c)
 	local default = M.wifi_default()
 	local key = default or M.wifi_key(seed, mac)
 	if not key then return false end
-	local ssid = wifi_prefix(c) .. "-" .. mac:sub(7):upper()
-	for _, s in ipairs(ifaces) do set_iface(c, s, M.wifi_band_ssid(ssid, iface_band(c, s)), key) end
+	local prefix = wifi_prefix(c)
+	local ssid = prefix .. "-" .. mac:sub(7):upper()
+	for _, s in ipairs(ifaces) do
+		local band = iface_band(c, s)
+		set_iface(c, s, band == "2g" and prefix .. M.WIFI_24_SUFFIX or ssid, key)
+	end
 	c:commit("wireless")
 	c:set("fleet", "main", "wifi", default and "default" or seed and "auto" or "random")
 	c:commit("fleet")
-	M.env.log("WiFi 已设置：" .. ssid .. "（2.4G 的是 " .. M.wifi_band_ssid(ssid, "2g") .. "）"
+	M.env.log("WiFi 已设置：" .. ssid .. "（2.4G 的是 " .. prefix .. M.WIFI_24_SUFFIX .. "）"
 		.. (default and "（统一的初始密码，客户在上网设置页自己改）"
 		or seed and "（密码按种子生成，恢复出厂不变）" or "（固件没有种子，密码随机）"))
 	M.env.wifi_reload()
@@ -2285,6 +2295,19 @@ function M.diagnose()
 		end
 	end
 	add("家里网络", ltxt)
+	local pc = M.read_json(M.PORTAL_CLIENTS) or {}
+	local ptxt = {}
+	for mac, e in pairs(pc) do
+		if type(e) == "table" then
+			ptxt[#ptxt + 1] = string.format("…%s %s：上次弹 %s%s", tostring(mac):sub(-5), tostring(e.name or ""),
+				os.date("!%m-%d %H:%M UTC", tonumber(e.ts) or 0), e.opted_out and "，选了不再提示" or "")
+		end
+	end
+	table.sort(ptxt)
+	add("联网检测弹窗（每台设备一天一次）", string.format("拦截规则 %s，探测地址 %s 个\n",
+		M.env.exec("nft list table inet " .. M.PROBE_NFT_TABLE .. " >/dev/null 2>&1 && echo ok"):match("ok") and "在" or "没了",
+		trim(M.env.exec("nft list set inet " .. M.PROBE_NFT_TABLE .. " hosts 2>/dev/null | grep -o '[0-9]*\\.[0-9]*\\.[0-9]*\\.[0-9]*' | wc -l")))
+		.. table.concat(ptxt, "\n"))
 	add("DNS", sh("nslookup www.baidu.com 127.0.0.1", 6) .. "\n" .. sh("nslookup www.google.com 127.0.0.1", 6))
 	add("国内", sh("ping -c 3 -W 2 223.5.5.5", 3) .. "\n百度："
 		.. sh("curl -s -o /dev/null -m 10 -w '%{http_code} %{time_total}s' https://www.baidu.com", 1))
@@ -2917,14 +2940,23 @@ end
 -- 这台设备的 MAC 和租约里的名字（查不到返回 nil）：上网设置页和检测弹窗共用
 function M.client_mac_name(ip)
 	if not M.is_ipv4(ip or "") then return nil end
+	-- ARP 里还没解析完的（标志 0x0、MAC 全 0）不能算：手机刚连上发探测时常常就是这样，
+	-- 以前会把好几台设备都记成 00:00:00:00:00:00，一台弹过别的就都不弹了（1.4.10 修）
 	local mac
 	for line in (M.env.read("/proc/net/arp") or ""):gmatch("[^\n]+") do
-		local aip, amac = line:match("^(%S+)%s+%S+%s+%S+%s+(%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)")
-		if aip == ip then mac = amac:lower() end
+		local aip, flags, amac = line:match("^(%S+)%s+%S+%s+(%S+)%s+(%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)")
+		if aip == ip and flags ~= "0x0" and amac ~= "00:00:00:00:00:00" then mac = amac:lower() end
+	end
+	local leases = M.env.read("/tmp/dhcp.leases") or ""
+	if not mac then -- ARP 还没有：看 DHCP 刚分给它的地址
+		for line in leases:gmatch("[^\n]+") do
+			local lmac, lip = line:match("^%d+%s+(%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)%s+(%S+)")
+			if lip == ip then mac = lmac:lower() end
+		end
 	end
 	if not mac then return nil end
 	local name
-	for line in (M.env.read("/tmp/dhcp.leases") or ""):gmatch("[^\n]+") do
+	for line in leases:gmatch("[^\n]+") do
 		local lmac, lname = line:match("^%d+%s+(%S+)%s+%S+%s+(%S+)")
 		if lmac and lmac:lower() == mac and lname ~= "*" then name = lname:gsub("[^%w%-_.]", ""):sub(1, 20) end
 	end

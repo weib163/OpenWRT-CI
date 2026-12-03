@@ -427,7 +427,7 @@ class WifiTests(unittest.TestCase):
         key = self.expected_key(self.SEED, "1c2ab34d5e6f")
         # 5G 用主名字（前缀-设备码），2.4G 在后面加 -2.4G；密码一样
         self.assertEqual([(s["device"], s["ssid"], s["key"]) for s in self.ifaces()],
-                         [("radio0", "OWRT-4D5E6F-2.4G", key), ("radio1", "OWRT-4D5E6F", key)])
+                         [("radio0", "OWRT-2.4G", key), ("radio1", "OWRT-4D5E6F", key)])
         self.assertEqual(self.h.uci_section("fleet", "main")["wifi"], "auto")
         self.assertEqual(self.h.wifi_reloads, 1)
         self.assertTrue(all(ch in "23456789ABCDEFGHJKLMNPQRSTUVWXYZ" for ch in key) and len(key) == 10)
@@ -521,7 +521,7 @@ class WifiTests(unittest.TestCase):
         self.triband(["5.8G", "2.4G", "5.2G"])
         self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
         self.h.main("--wifi-init")
-        self.assertEqual(self.names(), {"radio0": ("OWRT-4D5E6F", "87654321"), "radio1": ("OWRT-4D5E6F-2.4G", "87654321"),
+        self.assertEqual(self.names(), {"radio0": ("OWRT-4D5E6F", "87654321"), "radio1": ("OWRT-2.4G", "87654321"),
                                         "radio2": ("OWRT-4D5E6F", "87654321")})
         self.assertEqual(self.h.uci_section("fleet", "main")["wifi"], "default")
 
@@ -536,7 +536,7 @@ class WifiTests(unittest.TestCase):
         self.add_radio("5.2G")
         self.assertEqual(self.names()["radio2"], ("OWRT-5.2G", "12345678"))
         self.h.main("--health")  # 每分钟的检查补上
-        self.assertEqual(self.names(), {"radio0": ("OWRT-4D5E6F", "87654321"), "radio1": ("OWRT-4D5E6F-2.4G", "87654321"),
+        self.assertEqual(self.names(), {"radio0": ("OWRT-4D5E6F", "87654321"), "radio1": ("OWRT-2.4G", "87654321"),
                                         "radio2": ("OWRT-4D5E6F", "87654321")})
         self.assertEqual(self.h.wifi_reloads, 2)
         self.assertTrue(any("后出现的无线" in m for m in self.h.logs))
@@ -553,7 +553,7 @@ class WifiTests(unittest.TestCase):
         self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
         self.h.main("--wifi-init")  # 升级后第一次开机
         self.assertEqual(self.names(), {"radio0": ("OWRT-4D5E6F", "changed-in-luci"),
-                                        "radio1": ("OWRT-4D5E6F-2.4G", "changed-in-luci"),
+                                        "radio1": ("OWRT-2.4G", "changed-in-luci"),
                                         "radio2": ("OWRT-4D5E6F", "changed-in-luci")})
         self.assertEqual(self.h.uci_section("fleet", "main")["wifi"], "default")
 
@@ -616,7 +616,7 @@ class WifiTests(unittest.TestCase):
     def test_band_name_rule(self):
         f = self.h.M.wifi_band_ssid
         self.assertEqual((f("OWRT-4D5E6F", "5g"), f("OWRT-4D5E6F", "2g"), f("OWRT-4D5E6F", None)),
-                         ("OWRT-4D5E6F", "OWRT-4D5E6F-2.4G", "OWRT-4D5E6F"))
+                         ("OWRT-4D5E6F", "OWRT-4D5E6F-2.4G", "OWRT-4D5E6F"))  # 客户改名时的规则
         self.assertEqual(f("Home-2.4G", "2g"), "Home-2.4G")  # 客户起的名字自己就带了
         long = "x" * 32
         self.assertEqual(f(long, "2g"), "x" * 27 + "-2.4G")
@@ -633,9 +633,9 @@ class WifiTests(unittest.TestCase):
         self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
         self.h.main("--wifi-init")
         # 报给管理页、显示在上网设置页的是主名字（5G 的），哪怕 2.4G 排在前面；第三个是 2.4G 的名字
-        self.assertEqual(tuple(self.h.M.wifi_info(self.h.cursor)), ("OWRT-4D5E6F", "87654321", "OWRT-4D5E6F-2.4G"))
+        self.assertEqual(tuple(self.h.M.wifi_info(self.h.cursor)), ("OWRT-4D5E6F", "87654321", "OWRT-2.4G"))
         info = self.h.to_py(self.h.M.status_info())
-        self.assertEqual((info["ssid"], info["ssid24"]), ("OWRT-4D5E6F", "OWRT-4D5E6F-2.4G"))
+        self.assertEqual((info["ssid"], info["ssid24"]), ("OWRT-4D5E6F", "OWRT-2.4G"))
 
 
 class RunTests(unittest.TestCase):
@@ -1482,6 +1482,35 @@ class PortalTests(unittest.TestCase):
         self.assertIsNone(M.probe_response("captive.apple.com.evil.com"))
         self.assertEqual(M.probe_response("CAPTIVE.APPLE.COM"), (200, "text/html", "Success\n"))  # 大小写不敏感
         self.assertEqual(M.probe_response("captive.apple.com:80"), (200, "text/html", "Success\n"))  # 带端口也认
+
+    def test_half_resolved_arp_is_not_one_shared_device(self):
+        """1.4.10 修：手机刚连上发探测时 ARP 常常还没解析完（0x0、MAC 全 0），
+        以前几台这样的设备被记成同一个 00:00:00:00:00:00，一台弹过别的就都不弹了。"""
+        M, h = self.h.M, self.h
+        h.files["/proc/net/arp"] = self.ARP + (
+            "192.168.10.60    0x1         0x0         00:00:00:00:00:00     *        br-lan\n"
+            "192.168.10.61    0x1         0x0         00:00:00:00:00:00     *        br-lan\n")
+        h.files["/tmp/dhcp.leases"] = self.LEASES + "1800003600 aa:bb:cc:dd:ee:60 192.168.10.60 Redmi 01:aa\n"
+        # .60 ARP 还没好，但 DHCP 刚给过它地址：按租约里的 MAC 认
+        self.assertTrue(M.portal_due("192.168.10.60"))
+        self.assertTrue(M.record_portal("192.168.10.60", "shown"))
+        self.assertIn("aa:bb:cc:dd:ee:60", self.portal_records())
+        self.assertNotIn("00:00:00:00:00:00", self.portal_records())
+        # .61 两边都查不到：认不出，不弹也不记（下次探测 ARP 好了再弹）
+        self.assertFalse(M.portal_due("192.168.10.61"))
+        self.assertEqual(M.record_portal("192.168.10.61", "shown"), (None, "mac"))
+        # 别的设备不受 .60 弹过的影响
+        self.assertTrue(M.portal_due("192.168.10.51"))
+
+    def test_diagnose_lists_portal_records(self):
+        M, h = self.h.M, self.h
+        M.record_portal("192.168.10.50", "shown")
+        M.record_portal("192.168.10.51", "optout")
+        text = M.diagnose()
+        self.assertIn("联网检测弹窗", text)
+        self.assertIn("…ee:01 iPhone-Li", text)
+        self.assertIn("选了不再提示", text)
+        self.assertNotIn("aa:bb:cc:dd:ee:01", text)  # MAC 只留后几位
 
     def test_portal_due_and_record(self):
         M, h = self.h.M, self.h
