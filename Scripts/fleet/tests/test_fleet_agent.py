@@ -522,7 +522,7 @@ class WifiTests(unittest.TestCase):
         self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
         self.h.main("--wifi-init")
         self.assertEqual(self.names(), {"radio0": ("OWRT-4D5E6F", "87654321"), "radio1": ("OWRT-2.4G", "87654321"),
-                                        "radio2": ("OWRT-4D5E6F", "87654321")})
+                                        "radio2": ("OWRT-5.2G", "87654321")})
         self.assertEqual(self.h.uci_section("fleet", "main")["wifi"], "default")
 
     def test_radios_that_appear_later_get_named_too(self):
@@ -537,12 +537,40 @@ class WifiTests(unittest.TestCase):
         self.assertEqual(self.names()["radio2"], ("OWRT-5.2G", "12345678"))
         self.h.main("--health")  # 每分钟的检查补上
         self.assertEqual(self.names(), {"radio0": ("OWRT-4D5E6F", "87654321"), "radio1": ("OWRT-2.4G", "87654321"),
-                                        "radio2": ("OWRT-4D5E6F", "87654321")})
+                                        "radio2": ("OWRT-5.2G", "87654321")})
         self.assertEqual(self.h.wifi_reloads, 2)
         self.assertTrue(any("后出现的无线" in m for m in self.h.logs))
         self.assertFalse(any("87654321" in m for m in self.h.logs))  # 日志里不写密码
         self.h.main("--health")  # 补过了就不再动
         self.assertEqual(self.h.wifi_reloads, 2)
+
+    def test_router_like_the_customers_is_already_right(self):
+        """真机现在的样子（5.8G 带设备码，5.2G、2.4G 是默认名字、统一密码）正好就是要的：升级后不动、不重启无线。"""
+        self.triband(["5.8G", "2.4G", "5.2G"])
+        self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
+        for iface in ("default_radio0", "default_radio1", "default_radio2"):
+            self.h.set_uci("wireless", iface, "key", "87654321")
+        self.h.set_uci("wireless", "default_radio0", "ssid", "OWRT-4D5E6F")
+        self.h.set_uci("fleet", "main", "wifi", "default")
+        self.h.main("--wifi-init")
+        self.h.main("--health")
+        self.assertEqual(self.names(), {"radio0": ("OWRT-4D5E6F", "87654321"), "radio1": ("OWRT-2.4G", "87654321"),
+                                        "radio2": ("OWRT-5.2G", "87654321")})
+        self.assertEqual(self.h.wifi_reloads, 0)
+
+    def test_auto_channel_uses_channel_list(self):
+        """信道是 auto 时按可用信道表分 5.2G、5.8G。"""
+        self.triband(["5.8G", "2.4G", "5.2G"])
+        c = self.h.cursor
+        for dev, chans in (("radio0", "149 153 157 161"), ("radio2", "36 40 44 48")):
+            c.set(c, "wireless", dev, "channel", "auto")
+            c.set(c, "wireless", dev, "channels", chans)
+        c.set(c, "wireless", "default_radio0", "ssid", "OWRT")  # 名字里也看不出来
+        c.set(c, "wireless", "default_radio2", "ssid", "OWRT")
+        c.commit(c, "wireless")
+        self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
+        self.h.main("--wifi-init")
+        self.assertEqual((self.names()["radio0"][0], self.names()["radio2"][0]), ("OWRT-4D5E6F", "OWRT-5.2G"))
 
     def test_upgrade_fixes_a_router_already_in_that_state(self):
         """已经刷了老版本、停在“只有一个频段带设备码”的机器：升级后第一次检查就补好；密码照着已经起好名字的那个。"""
@@ -554,7 +582,7 @@ class WifiTests(unittest.TestCase):
         self.h.main("--wifi-init")  # 升级后第一次开机
         self.assertEqual(self.names(), {"radio0": ("OWRT-4D5E6F", "changed-in-luci"),
                                         "radio1": ("OWRT-2.4G", "changed-in-luci"),
-                                        "radio2": ("OWRT-4D5E6F", "changed-in-luci")})
+                                        "radio2": ("OWRT-5.2G", "changed-in-luci")})
         self.assertEqual(self.h.uci_section("fleet", "main")["wifi"], "default")
 
     def test_names_set_under_the_old_rule_are_left_alone(self):

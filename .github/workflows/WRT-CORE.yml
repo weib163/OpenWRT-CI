@@ -324,6 +324,8 @@ jobs:
             for FILE in $(find ./bin/targets/ -type f -iname "*$WRT_TARGET*") ; do
               EXT=$(basename $FILE | cut -d '.' -f 2-)
               NAME=$(basename $FILE | cut -d '.' -f 1 | grep -io "\($WRT_TARGET\).*")
+              # 文件名里不带厂商名 jdcloud（按老板的要求）：ipq60xx-jdcloud_re-cs-02-… → ipq60xx-re-cs-02-…
+              NAME=${NAME//jdcloud_/}; NAME=${NAME//-jdcloud/}
               NEW_FILE="$NAME"-v"$WRT_VER"-"$WRT_INFO"-"$WRT_BRANCH"-"$WRT_WIFI"-"$WRT_DATE"."$EXT"
               mv -f $FILE ./upload/$NEW_FILE
             done
@@ -440,7 +442,7 @@ jobs:
             登录密码：${{env.WRT_PW}}
             手动升级包：文件名带 manual-upgrade.tar 的那个，发给连不上服务器的客户，在上网设置页上传（不要解压）
 
-            WIFI名称：${{env.WRT_SSID}}-设备码（屏幕上的 6 位编号，5G）；2.4G 的叫 ${{env.WRT_SSID}}-2.4G
+            WIFI名称：${{env.WRT_SSID}}-设备码（屏幕上的 6 位编号，5.8G）；5.2G 叫 ${{env.WRT_SSID}}-5.2G，2.4G 叫 ${{env.WRT_SSID}}-2.4G
             WIFI密码：每台不同，看路由器屏幕或管理页（从老固件升级上来的保持原来的）
             WIFI密码固定：${{env.WRT_SEED}}
 

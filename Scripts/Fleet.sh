@@ -13,7 +13,7 @@
 #   9. 代理：sing-box 由 fleet-proxy 服务运行（家里设备：国内直连，海外 → VPN 节点；服务器再把每个客户
 #      转到他自己的住宅 IP，住宅 IP 的账号密码不进路由器），国内名单（geosite-cn / geoip-cn）编译时打包；
 #      防火墙不许家里设备绕开代理直接上网（断网保护）
-#  10. WiFi：每台独立的名字（5G 的是 前缀-设备码，2.4G 的是 前缀-2.4G）；密码出厂是统一的初始密码（WRT_WORD），客户在上网设置页自己改。
+#  10. WiFi：每台独立的名字（5.8G 是 前缀-设备码，5.2G 是 前缀-5.2G，2.4G 是 前缀-2.4G）；密码出厂是统一的初始密码（WRT_WORD），客户在上网设置页自己改。
 #      没设 WRT_WORD 时按种子（GitHub Secret WIFI_SEED）给每台算不同的密码
 #  11. 升级时保留 fleet 的设置和上次的代理配置（升级后马上用上，不用等第一次同步）
 #  12. 上网设置页：家里打开 http://路由器地址 看状态、收款码、点“我已付款”，用 WiFi 密码登录后改宽带设置、
@@ -77,7 +77,7 @@ config agent 'main'
 	option temp_alert '90'
 	# 0 = 不接受批量升级
 	option ota '1'
-	# WiFi 名字：5G 的 = 前缀-设备码，2.4G 的 = 前缀-2.4G。另有 wifi 一项由脚本记录：pending 待设置，default 统一初始密码设好，
+	# WiFi 名字：5.8G = 前缀-设备码，5.2G = 前缀-5.2G，2.4G = 前缀-2.4G。另有 wifi 一项由脚本记录：pending 待设置，default 统一初始密码设好，
 	# auto 按种子设好，random 随机设好，custom 客户自己改过（主名字记在 wifi_name），kept 老机器保持原样
 	option wifi_prefix '$WIFI_PREFIX'
 EOF
@@ -224,6 +224,32 @@ start() {
 }
 EOF
 chmod 755 "$FILES_DIR/etc/init.d/fleet-agent"
+
+# 型号显示不带厂商名（1.4.10，按老板的要求）：系统开机时按设备树写 /tmp/sysinfo/model（像 JDCloud AX6600 (Athena)），
+# 后台首页“型号”显示的就是它。这里每次开机改成自己的叫法；板子编号（/tmp/sysinfo/board_name，升级认型号用）不动
+cat > "$FILES_DIR/etc/init.d/fleet-model" <<'EOF'
+#!/bin/sh /etc/rc.common
+START=11
+start() {
+	local f=/tmp/sysinfo/model board name
+	[ -f "$f" ] || return 0
+	board=$(cat /tmp/sysinfo/board_name 2>/dev/null)
+	case "$board" in
+		*re-cs-02) name="雅典娜 RE-CS-02" ;;
+		*re-ss-01) name="亚瑟 RE-SS-01" ;;
+		*) name=$(sed -e 's/[Jj][Dd][Cc][Ll][Oo][Uu][Dd][ _,-]*//g' -e 's/^ *//' "$f") ;;
+	esac
+	[ -n "$name" ] && printf '%s\n' "$name" > "$f"
+	return 0
+}
+EOF
+chmod 755 "$FILES_DIR/etc/init.d/fleet-model"
+cat > "$FILES_DIR/etc/uci-defaults/90-fleet-model" <<'EOF'
+#!/bin/sh
+/etc/init.d/fleet-model enable
+/etc/init.d/fleet-model start
+exit 0
+EOF
 
 # 对时：源码默认配的 4 个时间服务器都在国内，再加 2 个海外的（国内的连不上时用；苹果的国内外都通）。
 # 时间服务器的域名 fleet-agent 会让它走本地 DNS、不经代理，所以海外线路不通时也照样能对时。

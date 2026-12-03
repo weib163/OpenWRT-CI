@@ -910,9 +910,9 @@ local function ap_ifaces(c)
 	return list
 end
 
--- WiFi 名字的规则（1.4.10）：5G 的频段用“主名字”（雅典娜有 5.2G、5.8G 两个，同名，手机自己挑信号好的）。
--- 出厂的主名字 = 前缀-设备码，和屏幕上的编号对得上；出厂的 2.4G 就叫 前缀-2.4G（不带设备码，按老板的要求）。
--- 客户自己改过名字的，2.4G 是他起的名字后面加 -2.4G。
+-- WiFi 名字的规则（1.4.10，按老板的要求）：出厂时只有 5.8G 带设备码（前缀-设备码，和屏幕上的编号对得上），
+-- 5.2G 叫 前缀-5.2G，2.4G 叫 前缀-2.4G，密码都一样。只有一个 5G 的机型，那个 5G 带设备码。
+-- 客户自己改过名字的：两个 5G 都用他起的名字，2.4G 是他起的名字后面加 -2.4G。
 M.WIFI_24_SUFFIX = "-2.4G"
 
 local function wifi_prefix(c)
@@ -932,6 +932,36 @@ local function iface_band(c, s)
 	local ch = tonumber(c:get("wireless", dev, "channel"))
 	if ch then return ch <= 14 and "2g" or "5g" end
 	return nil
+end
+
+-- 5G 的这个是低段（5.2G，信道 36-64）还是高段（5.8G，信道 100 以上）："low"、"high"；看不出来返回 nil
+local function five_part(c, s)
+	local dev = type(s.device) == "string" and s.device or nil
+	local ch = dev and tonumber(c:get("wireless", dev, "channel"))
+	if not ch and dev then -- 信道是 auto：看可用信道表的第一个
+		local list = c:get("wireless", dev, "channels")
+		if type(list) == "table" then list = list[1] end
+		ch = tonumber(tostring(list or ""):match("^%s*(%d+)"))
+	end
+	if ch then return ch >= 100 and "high" or "low" end
+	local ssid = type(s.ssid) == "string" and s.ssid or ""
+	if ssid:sub(-5) == "-5.2G" then return "low" end
+	if ssid:sub(-5) == "-5.8G" then return "high" end
+	return nil
+end
+
+-- 出厂时这个 AP 叫什么：2.4G → 前缀-2.4G；有两个 5G 时低段 → 前缀-5.2G；其余（5.8G、只有一个的 5G、看不出来的）→ 前缀-设备码
+local function factory_ssid(c, s, prefix, code, two_fives)
+	local band = iface_band(c, s)
+	if band == "2g" then return prefix .. M.WIFI_24_SUFFIX end
+	if band == "5g" and two_fives and five_part(c, s) == "low" then return prefix .. "-5.2G" end
+	return prefix .. "-" .. code
+end
+
+local function count_fives(c, list)
+	local n = 0
+	for _, s in ipairs(list) do if iface_band(c, s) == "5g" then n = n + 1 end end
+	return n
 end
 
 -- 主名字 base 在这个频段上叫什么。2.4G 加后缀；加了超过 32 字节就把主名字截短（不把一个汉字截成两半）
@@ -977,13 +1007,17 @@ function M.wifi_fix(c, mode)
 	mode = mode or c:get("fleet", "main", "wifi")
 	if mode ~= "default" and mode ~= "auto" and mode ~= "random" and mode ~= "custom" then return false end
 	local prefix = wifi_prefix(c)
+	local all = ap_ifaces(c)
+	local two = count_fives(c, all) >= 2
+	local mac = M.lan_mac()
+	local code = mac and mac:sub(7):upper() or nil
 	local todo, ref = {}, nil
-	for _, s in ipairs(ap_ifaces(c)) do
-		-- 出厂的 2.4G 本来就叫 前缀-2.4G，和编译时的默认名字一样：密码不是编译时的默认密码，就当已经起好了
-		-- （不然客户在后台单独改过 2.4G 的密码，会被改回去）
-		local done24 = mode ~= "custom" and s.ssid == prefix .. M.WIFI_24_SUFFIX and iface_band(c, s) == "2g"
+	for _, s in ipairs(all) do
+		-- 出厂的 2.4G、5.2G 本来就叫 前缀-2.4G、前缀-5.2G，和编译时的默认名字一样：
+		-- 名字对、密码也不是编译时的默认密码，就当已经起好了（不然客户在后台单独改过的密码会被改回去）
+		local done = mode ~= "custom" and code ~= nil and s.ssid == factory_ssid(c, s, prefix, code, two)
 			and M.wifi_key_ok(s.key) and s.key ~= "12345678"
-		if is_build_default(s.ssid, prefix) and not done24 then
+		if is_build_default(s.ssid, prefix) and not done then
 			todo[#todo + 1] = s
 		elseif not ref or (iface_band(c, ref) == "2g" and iface_band(c, s) ~= "2g") then
 			ref = s -- 照着它来：尽量挑一个不是 2.4G 的
@@ -1004,9 +1038,8 @@ function M.wifi_fix(c, mode)
 		end
 		key = ref.key
 	else
-		local mac = M.lan_mac()
 		if not mac then return false end
-		base = prefix .. "-" .. mac:sub(7):upper()
+		base = prefix .. "-" .. code
 		-- 密码照着已经起好名字的那个来（客户在后台改过密码的话，也跟着是新的）；没有可参照的就按当初的办法算
 		key = ref and ref.key
 		if not M.wifi_key_ok(key) then
@@ -1018,8 +1051,7 @@ function M.wifi_fix(c, mode)
 	if not M.wifi_key_ok(key) then return false end
 	local names = {}
 	for _, s in ipairs(todo) do
-		local band = iface_band(c, s)
-		local ssid = (mode ~= "custom" and band == "2g") and prefix .. M.WIFI_24_SUFFIX or M.wifi_band_ssid(base, band)
+		local ssid = mode ~= "custom" and factory_ssid(c, s, prefix, code, two) or M.wifi_band_ssid(base, iface_band(c, s))
 		-- 算出来和现在一样的不算（客户偏偏起了个和默认名字一样的名字）：不然每分钟都重启一次无线
 		if ssid ~= s.ssid or key ~= s.key then
 			set_iface(c, s, ssid, key)
@@ -1047,14 +1079,12 @@ function M.wifi_apply(c)
 	if not key then return false end
 	local prefix = wifi_prefix(c)
 	local ssid = prefix .. "-" .. mac:sub(7):upper()
-	for _, s in ipairs(ifaces) do
-		local band = iface_band(c, s)
-		set_iface(c, s, band == "2g" and prefix .. M.WIFI_24_SUFFIX or ssid, key)
-	end
+	local two = count_fives(c, ifaces) >= 2
+	for _, s in ipairs(ifaces) do set_iface(c, s, factory_ssid(c, s, prefix, mac:sub(7):upper(), two), key) end
 	c:commit("wireless")
 	c:set("fleet", "main", "wifi", default and "default" or seed and "auto" or "random")
 	c:commit("fleet")
-	M.env.log("WiFi 已设置：" .. ssid .. "（2.4G 的是 " .. prefix .. M.WIFI_24_SUFFIX .. "）"
+	M.env.log("WiFi 已设置：" .. ssid .. "（另外两个是 " .. prefix .. "-5.2G、" .. prefix .. M.WIFI_24_SUFFIX .. "）"
 		.. (default and "（统一的初始密码，客户在上网设置页自己改）"
 		or seed and "（密码按种子生成，恢复出厂不变）" or "（固件没有种子，密码随机）"))
 	M.env.wifi_reload()
@@ -1105,10 +1135,13 @@ end
 function M.wifi_info(c)
 	local list = ap_ifaces(c)
 	local s, s24 = nil, nil
+	local low
 	for _, x in ipairs(list) do
-		if iface_band(c, x) == "2g" then s24 = s24 or x else s = s or x end
+		if iface_band(c, x) == "2g" then s24 = s24 or x
+		elseif five_part(c, x) == "low" then low = low or x
+		else s = s or x end
 	end
-	s = s or list[1]
+	s = s or low or list[1] -- 主名字取带设备码的那个（5.8G）
 	if not s then return nil, nil end
 	local function clean(v, max)
 		if type(v) ~= "string" or #v > max or v:find("%c") then return nil end
