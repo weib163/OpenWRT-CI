@@ -228,7 +228,7 @@ EOF
 chmod 755 "$FILES_DIR/etc/init.d/fleet-agent"
 
 # 型号显示（1.4.10，按老板的要求）：不显示厂商名，也不叫雅典娜、亚瑟。叫“牌子 + 档位”，档位照苹果的分法：
-#   Ultra：RE-CS-02（三频）；Pro：RE-SS-01（双频）。
+#   AX6600 Ultra：RE-CS-02（三频）；AX1800 Pro：RE-SS-01（双频）。
 # 牌子是 Orbyn（工作流里设了 WRT_MODEL 就用它）。系统开机时按设备树写 /tmp/sysinfo/model（像 JDCloud AX6600 (Athena)），
 # 后台首页“型号”显示的就是它；这里每次开机改掉。板子编号（/tmp/sysinfo/board_name，升级认型号用）不动
 MODEL_BRAND=$(printf '%s' "${WRT_MODEL:-Orbyn}" | tr -d "\"'\\\`$" | cut -c1-30)
@@ -241,8 +241,8 @@ start() {
 	[ -f "\$f" ] || return 0
 	board=\$(cat /tmp/sysinfo/board_name 2>/dev/null)
 	case "\$board" in
-		*re-cs-02) name="$MODEL_BRAND Ultra" ;;
-		*re-ss-01) name="$MODEL_BRAND Pro" ;;
+		*re-cs-02) name="$MODEL_BRAND AX6600 Ultra" ;;
+		*re-ss-01) name="$MODEL_BRAND AX1800 Pro" ;;
 		*) name=\$(sed -e 's/[Jj][Dd][Cc][Ll][Oo][Uu][Dd][ _,-]*//g' -e 's/^ *//' -e 's/ *\$//' "\$f") ;;
 	esac
 	[ -n "\$name" ] && printf '%s\\n' "\$name" > "\$f"
@@ -250,7 +250,7 @@ start() {
 }
 EOF
 chmod 755 "$FILES_DIR/etc/init.d/fleet-model"
-echo "型号显示：$MODEL_BRAND Ultra（RE-CS-02）/ $MODEL_BRAND Pro（RE-SS-01）"
+echo "型号显示：$MODEL_BRAND AX6600 Ultra（RE-CS-02）/ $MODEL_BRAND AX1800 Pro（RE-SS-01）"
 cat > "$FILES_DIR/etc/uci-defaults/90-fleet-model" <<'EOF'
 #!/bin/sh
 /etc/init.d/fleet-model enable
