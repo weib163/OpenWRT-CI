@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.10"
+M.VERSION = "1.4.11"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -1069,6 +1069,7 @@ end
 -- fleet.main.wifi = pending 时设置 WiFi（无线配置还没生成就下一分钟再试）；
 -- 已经设过的，看有没有后来才出现的无线要补（见 wifi_fix）。返回 changed
 function M.wifi_apply(c)
+	if M.wifi_migrate_prefix(c) then return true end
 	local mode = c:get("fleet", "main", "wifi")
 	if mode ~= "pending" then return M.wifi_fix(c, mode) end
 	local mac = M.lan_mac()
@@ -1115,44 +1116,46 @@ function M.wifi_set(c, ssid, key)
 	return true
 end
 
--- 固件换了 WiFi 名字前缀（1.4.10：OWRT → Orbyn）：升级上来时老配置里还是旧前缀，按老板的要求一律改名
--- （客户自己改过名字的 custom 不动）。出厂规则下的名字和编译时的默认名字都换成新前缀，密码不变。返回 changed
+-- 换前缀（1.4.11：OWRT → Orbyn）：固件里的前缀（/etc/fleet/wifi-prefix）和这台记下的“已统一到哪个前缀”（fleet.main.wifi_rebrand）
+-- 不一样时，把所有 WiFi 一次性改成出厂规则的名字（前缀-设备码 / 前缀-5.2G / 前缀-2.4G），密码不变；
+-- 客户以前改过名字的也改（老板要求这一批统一），之后客户再改就不动了。
+-- 读不到设备码（开机太早网口没好）就不记，下一分钟（--health）再试；改成功才记下来。
 function M.wifi_migrate_prefix(c)
 	local want = (M.env.read(M.WIFI_PREFIX_FILE) or ""):gsub("%s", "")
 	if want == "" or not want:match("^[%w_%-]+$") or #want > 20 then return false end
-	local old = wifi_prefix(c)
-	if old == want then return false end
-	c:set("fleet", "main", "wifi_prefix", want)
-	c:commit("fleet")
+	if c:get("fleet", "main", "wifi_rebrand") == want then return false end
 	local mode = c:get("fleet", "main", "wifi")
-	if mode == "custom" or mode == nil or mode == "" or mode == "pending" then return false end
+	if mode == nil or mode == "" or mode == "pending" then -- 还没起过名字：wifi_apply 直接按新前缀起
+		if c:get("fleet", "main", "wifi_prefix") ~= want then c:set("fleet", "main", "wifi_prefix", want); c:commit("fleet") end
+		return false
+	end
 	local all = ap_ifaces(c)
-	local two = count_fives(c, all) >= 2
 	local mac = M.lan_mac()
-	local code = mac and mac:sub(7):upper() or nil
+	if #all == 0 or not mac then return false end
+	local code = mac:sub(7):upper()
+	local two = count_fives(c, all) >= 2
 	local names = {}
 	for _, s in ipairs(all) do
-		local ssid = type(s.ssid) == "string" and s.ssid or ""
-		local ours = ssid == old or ssid:sub(1, #old + 1) == old .. "-"
-		if ours and code then
-			local new = factory_ssid(c, s, want, code, two)
-			if new ~= ssid then
-				c:set("wireless", s[".name"], "ssid", new)
-				names[#names + 1] = new
-			end
+		local new = factory_ssid(c, s, want, code, two)
+		if new and new ~= s.ssid then
+			c:set("wireless", s[".name"], "ssid", new)
+			names[#names + 1] = new
 		end
 	end
-	if mode == "kept" then c:set("fleet", "main", "wifi", "default"); c:commit("fleet") end
+	c:set("fleet", "main", "wifi_prefix", want)
+	c:set("fleet", "main", "wifi_rebrand", want)
+	if mode == "custom" or mode == "kept" then c:set("fleet", "main", "wifi", "default") end
+	c:delete("fleet", "main", "wifi_name")
+	c:commit("fleet")
 	if #names == 0 then return false end
 	c:commit("wireless")
-	M.env.log("WiFi 名字前缀从 " .. old .. " 改成 " .. want .. "：" .. table.concat(names, "、"))
+	M.env.log("WiFi 名字统一改成 " .. want .. "：" .. table.concat(names, "、") .. "（密码不变）")
 	M.env.wifi_reload()
 	return true
 end
 
 -- 刷机/恢复出厂后第一次开机（uci-defaults）调用：从老固件（装过 PassWall 2）升级上来的保持原来的 WiFi
 function M.wifi_init(c)
-	M.wifi_migrate_prefix(c)
 	local mode = c:get("fleet", "main", "wifi")
 	if mode == nil or mode == "" then
 		if M.env.exists("/etc/config/passwall2") then

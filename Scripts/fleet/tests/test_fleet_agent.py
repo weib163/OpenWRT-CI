@@ -652,12 +652,34 @@ class WifiTests(unittest.TestCase):
         self.assertEqual(self.h.wifi_reloads, 1)
         self.assertEqual(self.names()["radio1"][0], "Orbyn-2.4G")
 
-    def test_prefix_change_leaves_customer_names(self):
+    def test_prefix_change_renames_customer_names_once(self):
+        """这一批统一：客户改过的名字也改成 Orbyn，密码不变；之后客户再改就不动了。"""
         self.triband(["5.8G", "2.4G"])
         self.assertEqual(self.h.M.wifi_set(self.h.cursor, "我家的网", "My-Home#2026"), True)
         self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
         self.h.main("--wifi-init")
-        self.assertEqual(self.names(), {"radio0": ("我家的网", "My-Home#2026"), "radio1": ("我家的网-2.4G", "My-Home#2026")})
+        self.assertEqual(self.names(), {"radio0": ("Orbyn-4D5E6F", "My-Home#2026"), "radio1": ("Orbyn-2.4G", "My-Home#2026")})
+        self.assertEqual(self.h.M.wifi_set(self.h.cursor, "新名字", "My-Home#2026"), True)
+        self.h.main("--health")
+        self.h.main("--wifi-init")
+        self.assertEqual(self.names()["radio0"][0], "新名字")
+
+    def test_rename_waits_for_lan_mac(self):
+        """升级后第一次开机太早、读不到设备码：不记下来，下一分钟（--health）再改。"""
+        self.triband(["5.8G", "2.4G", "5.2G"])
+        for iface, name in (("default_radio0", "OWRT-4D5E6F"), ("default_radio1", "OWRT-2.4G"), ("default_radio2", "OWRT-5.2G")):
+            self.h.set_uci("wireless", iface, "ssid", name)
+            self.h.set_uci("wireless", iface, "key", "87654321")
+        self.h.set_uci("fleet", "main", "wifi", "default")
+        self.h.files["/etc/fleet/wifi-default"] = "87654321\n"
+        self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
+        mac = self.h.files.pop("/sys/class/net/br-lan/address")
+        self.h.main("--wifi-init")
+        self.assertEqual(self.names()["radio0"][0], "OWRT-4D5E6F")
+        self.h.files["/sys/class/net/br-lan/address"] = mac
+        self.h.main("--health")
+        self.assertEqual(self.names(), {"radio0": ("Orbyn-4D5E6F", "87654321"), "radio1": ("Orbyn-2.4G", "87654321"),
+                                        "radio2": ("Orbyn-5.2G", "87654321")})
 
     def test_fresh_flash_uses_new_prefix(self):
         self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
@@ -755,7 +777,7 @@ class RunTests(unittest.TestCase):
         self.assertTrue(self.last_url.startswith("http://100.64.0.9:8080/v1/config?"))
         q = self.query()
         self.assertEqual((q["ver"], q["fw"], q["build"], q["agent"], q["board"], q["ts"], q["pw"], q["err"], q["px"]),
-                         ("", FW_OLD, BUILD_OLD, "1.4.10", BOARD, "1.90.6", "1.14.4", "", ""))
+                         ("", FW_OLD, BUILD_OLD, "1.4.11", BOARD, "1.90.6", "1.14.4", "", ""))
         self.assertEqual((q["ws"], q["wk"]), ("OWRT", "12345678"))
         self.assertEqual(self.h.restarts, 1)
         self.assertEqual(self.h.dnsmasq_restarts, 1)
