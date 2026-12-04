@@ -262,6 +262,16 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual((pr["action"], pr["outbound"]), ("route", "vpn"))
         self.assertIn("microsoft.com", pr["domain_suffix"])
         self.assertNotIn("apple.com.cn", pr["domain_suffix"])
+        self.assertNotIn("windowsupdate.com", pr["domain_suffix"])
+        # 系统更新包照常直连（太费流量），而且在苹果微软那条前面
+        up = next(r for r in rules if "windowsupdate.com" in (r.get("domain_suffix") or []))
+        self.assertEqual(up["outbound"], "direct")
+        self.assertIn("update.microsoft.com", up["domain_suffix"])
+        self.assertIn("updates.cdn-apple.com", up["domain_suffix"])
+        self.assertIn("iosapps.itunes.apple.com", up["domain_suffix"])      # App Store 下载应用
+        self.assertIn("assets1.xboxlive.com", up["domain_suffix"])          # Xbox 游戏下载
+        self.assertNotIn("icloud.com", up["domain_suffix"])                 # 账号相关照旧走 VPN
+        self.assertLess(rules.index(up), rules.index(pr))
         geo = next(i for i, r in enumerate(rules) if "rule_set" in r)
         self.assertLess(rules.index(pr), geo)                       # 在国内名单前面
         dr = conf["dns"]["rules"]

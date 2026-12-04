@@ -3,7 +3,8 @@
 ## 1.4.13
 
 - 苹果、微软一定走 VPN（客户的固定 IP）：国内名单里有它们在中国的节点，以前会直连，苹果 ID、微软账号就会看到中国的 IP。现在 apple.com、icloud.com、microsoft.com、outlook.com、office.com、bing.com 等放在国内名单前面，网址的查询（DNS）也经 VPN。带 .cn 的（apple.com.cn、icloud.com.cn，国内运营）照常直连。
-- 没开通（到期、没分固定 IP）时，苹果、微软跟其他海外网站一样断开，不直连。
+- 例外：苹果、微软里费流量、又跟账号无关的大文件下载照常直连，不走 VPN：Windows 更新、Office 安装和更新、微软应用商店和 Xbox 游戏下载、苹果系统更新、App Store 下载应用、Apple Music 和 Apple TV 的音视频流。登录、iCloud、OneDrive、邮件这些跟账号有关的照旧走 VPN。
+- 没开通（到期、没分固定 IP）时，苹果、微软跟其他海外网站一样断开，不直连（上面那些大文件下载除外）。
 - 联网检测弹窗不受影响（苹果、Windows 的检测地址在路由器上就解析掉了）。
 
 ## 1.4.12

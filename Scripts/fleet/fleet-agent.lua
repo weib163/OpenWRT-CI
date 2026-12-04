@@ -583,9 +583,31 @@ M.PROXY_DOMAINS = {
 	-- 微软
 	"microsoft.com", "microsoftonline.com", "microsoft365.com", "microsoftstore.com", "live.com", "live.net",
 	"hotmail.com", "outlook.com", "office.com", "office.net", "office365.com", "onedrive.com", "sharepoint.com",
-	"onenote.com", "windows.com", "windows.net", "windowsupdate.com", "msn.com", "bing.com", "bingapis.com",
+	"onenote.com", "windows.com", "windows.net", "msn.com", "bing.com", "bingapis.com",
 	"azure.com", "azureedge.net", "msftauth.net", "msauth.net", "msidentity.com", "msecnd.net", "msedge.net",
 	"s-microsoft.com", "sfx.ms", "gfx.ms", "aka.ms", "skype.com", "xbox.com", "xboxlive.com", "visualstudio.com",
+}
+-- 例外：苹果、微软里费流量、又跟账号无关的“大文件下载”照常直连（动不动几个 GB，走 VPN 太费流量；
+-- 这些下载服务器只管发文件，不看是谁的账号）。放在上面那条前面，所以 microsoft.com、apple.com 下面的这些也直连。
+-- 登录、iCloud、OneDrive、邮件、Office 文档这些跟账号有关的，照旧走 VPN。
+M.UPDATE_DIRECT_DOMAINS = {
+	-- 微软：Windows 更新、应用商店下载、Office 安装和更新、Visual Studio 安装包
+	"windowsupdate.com", "update.microsoft.com", "windowsupdate.microsoft.com", "delivery.mp.microsoft.com",
+	"download.microsoft.com", "officecdn.microsoft.com", "emdl.ws.microsoft.com",
+	"download.visualstudio.microsoft.com",
+	-- 微软：Xbox 游戏下载
+	"assets1.xboxlive.com", "assets2.xboxlive.com", "dlassets.xboxlive.com", "dlassets2.xboxlive.com",
+	"xvcf1.xboxlive.com", "xvcf2.xboxlive.com",
+	-- 苹果：系统更新
+	"updates.cdn-apple.com", "updates-http.cdn-apple.com", "swcdn.apple.com", "swdist.apple.com",
+	"swscan.apple.com", "mesu.apple.com", "appldnld.apple.com", "oscdn.apple.com",
+	-- 苹果：App Store、Mac App Store 下载应用
+	"iosapps.itunes.apple.com", "osxapps.itunes.apple.com",
+	-- 苹果：Apple Music、Apple TV 的音视频流
+	"aod.itunes.apple.com", "audio-ssl.itunes.apple.com", "streamingaudio.itunes.apple.com",
+	"hls.itunes.apple.com", "hls-svod.itunes.apple.com", "hls-amt.itunes.apple.com",
+	-- 苹果：开发者视频、下载
+	"devstreaming-cdn.apple.com", "download.developer.apple.com",
 }
 M.PRIVATE = { "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
 	"192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32" }
@@ -672,6 +694,10 @@ function M.proxy_config(cfg, rules)
 		dns_rules[#dns_rules + 1] = { domain_suffix = block_domains, action = "reject" }
 	end
 	-- 苹果、微软：海外开通时走 VPN（DNS 也经 VPN 查），没开通时断开；插在国内名单前面
+	local update_domains = array()
+	for _, d in ipairs(M.UPDATE_DIRECT_DOMAINS) do update_domains[#update_domains + 1] = d end
+	route_rules[#route_rules + 1] = { domain_suffix = update_domains, action = "route", outbound = "direct" }
+	dns_rules[#dns_rules + 1] = { domain_suffix = update_domains, action = "route", server = "local" }
 	local proxy_domains = array()
 	for _, d in ipairs(M.PROXY_DOMAINS) do proxy_domains[#proxy_domains + 1] = d end
 	if mode == "vpn" then
