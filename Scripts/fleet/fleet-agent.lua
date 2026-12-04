@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.12"
+M.VERSION = "1.4.13"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -571,6 +571,22 @@ M.LOCAL_DNS = { "223.5.5.5", "119.29.29.29" }
 M.REMOTE_DNS = "1.1.1.1"
 M.TUN_NAME = "fleet-tun"
 -- 内网、Tailscale、组播：不进代理
+-- 一定走 VPN（住宅 IP）的域名：苹果、微软。国内名单（geosite-cn）里有它们的中国节点，默认会直连，
+-- 账号就会看到中国的 IP；放在国内名单前面，海外开通时走 VPN，没开通时（到期、没分 IP）跟海外一样断开。
+-- 带 .cn 的（apple.com.cn、icloud.com.cn 是国内运营的）不在里面，照常直连。
+-- 联网检测（captive.apple.com、www.msftconnecttest.com）在 dnsmasq 那一层就解析到路由器了，不受影响。
+M.PROXY_DOMAINS = {
+	-- 苹果
+	"apple.com", "icloud.com", "icloud-content.com", "mzstatic.com", "apple-cloudkit.com", "cdn-apple.com",
+	"aaplimg.com", "apple.news", "itunes.com", "me.com", "mac.com", "apple-dns.net", "apple-livephotoskit.com",
+	"applemusic.com",
+	-- 微软
+	"microsoft.com", "microsoftonline.com", "microsoft365.com", "microsoftstore.com", "live.com", "live.net",
+	"hotmail.com", "outlook.com", "office.com", "office.net", "office365.com", "onedrive.com", "sharepoint.com",
+	"onenote.com", "windows.com", "windows.net", "windowsupdate.com", "msn.com", "bing.com", "bingapis.com",
+	"azure.com", "azureedge.net", "msftauth.net", "msauth.net", "msidentity.com", "msecnd.net", "msedge.net",
+	"s-microsoft.com", "sfx.ms", "gfx.ms", "aka.ms", "skype.com", "xbox.com", "xboxlive.com", "visualstudio.com",
+}
 M.PRIVATE = { "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
 	"192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32" }
 
@@ -654,6 +670,16 @@ function M.proxy_config(cfg, rules)
 	if #block_domains > 0 then
 		route_rules[#route_rules + 1] = { domain_suffix = block_domains, action = "reject" }
 		dns_rules[#dns_rules + 1] = { domain_suffix = block_domains, action = "reject" }
+	end
+	-- 苹果、微软：海外开通时走 VPN（DNS 也经 VPN 查），没开通时断开；插在国内名单前面
+	local proxy_domains = array()
+	for _, d in ipairs(M.PROXY_DOMAINS) do proxy_domains[#proxy_domains + 1] = d end
+	if mode == "vpn" then
+		route_rules[#route_rules + 1] = { domain_suffix = proxy_domains, action = "route", outbound = "vpn" }
+		dns_rules[#dns_rules + 1] = { domain_suffix = proxy_domains, action = "route", server = "remote" }
+	else
+		route_rules[#route_rules + 1] = { domain_suffix = proxy_domains, action = "reject" }
+		dns_rules[#dns_rules + 1] = { domain_suffix = proxy_domains, action = "reject" }
 	end
 	local rule_set
 	if rules and not global then

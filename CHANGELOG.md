@@ -1,5 +1,11 @@
 # 更新说明
 
+## 1.4.13
+
+- 苹果、微软一定走 VPN（客户的固定 IP）：国内名单里有它们在中国的节点，以前会直连，苹果 ID、微软账号就会看到中国的 IP。现在 apple.com、icloud.com、microsoft.com、outlook.com、office.com、bing.com 等放在国内名单前面，网址的查询（DNS）也经 VPN。带 .cn 的（apple.com.cn、icloud.com.cn，国内运营）照常直连。
+- 没开通（到期、没分固定 IP）时，苹果、微软跟其他海外网站一样断开，不直连。
+- 联网检测弹窗不受影响（苹果、Windows 的检测地址在路由器上就解析掉了）。
+
 ## 1.4.12
 
 - 修亚瑟（Orbyn AX1800 Pro）的 WiFi 名字：亚瑟只有一个 5G，应该叫 Orbyn-设备码，1.4.11 却把它起成了 Orbyn-5.2G（以前按 WiFi 个数算 5G，5G 上挂了两个 WiFi 就被当成雅典娜）。现在按 5G 无线的个数算。已经起错的机器升级后一两分钟自动改成 Orbyn-设备码，密码不变。

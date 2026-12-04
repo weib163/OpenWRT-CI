@@ -253,6 +253,30 @@ class ProxyTests(unittest.TestCase):
         self.assertIn("claude.ai", rules[0]["domain_suffix"])
         self.assertIn("fcmtoken.googleapis.com", rules[0]["domain_suffix"])
 
+    def test_apple_microsoft_always_via_vpn(self):
+        """1.4.13：苹果、微软一定走 VPN（国内名单里有它们的中国节点，以前会直连）；没开通时断开。"""
+        self.handle("active")
+        conf = self.h.proxy()
+        rules = conf["route"]["rules"]
+        pr = next(r for r in rules if "apple.com" in (r.get("domain_suffix") or []))
+        self.assertEqual((pr["action"], pr["outbound"]), ("route", "vpn"))
+        self.assertIn("microsoft.com", pr["domain_suffix"])
+        self.assertNotIn("apple.com.cn", pr["domain_suffix"])
+        geo = next(i for i, r in enumerate(rules) if "rule_set" in r)
+        self.assertLess(rules.index(pr), geo)                       # 在国内名单前面
+        dr = conf["dns"]["rules"]
+        dp = next(r for r in dr if "apple.com" in (r.get("domain_suffix") or []))
+        self.assertEqual(dp["server"], "remote")                    # DNS 也经 VPN 查
+        self.assertLess(dr.index(dp), next(i for i, r in enumerate(dr) if "rule_set" in r))
+        # 联网检测照常：私有地址（captive.apple.com 解析到路由器）直连规则在它前面
+        self.assertLess(next(i for i, r in enumerate(rules) if r.get("outbound") == "direct" and "ip_cidr" in r),
+                        rules.index(pr))
+        # 没开通（到期等）：跟海外一样断开，不直连
+        self.handle("expired")
+        conf = self.h.proxy()
+        pr = next(r for r in conf["route"]["rules"] if "apple.com" in (r.get("domain_suffix") or []))
+        self.assertEqual(pr["action"], "reject")
+
     def test_global_mode_sends_china_through_vpn_too(self):
         self.handle("active_global")
         conf = self.h.proxy()
@@ -869,7 +893,7 @@ class RunTests(unittest.TestCase):
         self.assertTrue(self.last_url.startswith("http://100.64.0.9:8080/v1/config?"))
         q = self.query()
         self.assertEqual((q["ver"], q["fw"], q["build"], q["agent"], q["board"], q["ts"], q["pw"], q["err"], q["px"]),
-                         ("", FW_OLD, BUILD_OLD, "1.4.12", BOARD, "1.90.6", "1.14.4", "", ""))
+                         ("", FW_OLD, BUILD_OLD, "1.4.13", BOARD, "1.90.6", "1.14.4", "", ""))
         self.assertEqual((q["ws"], q["wk"]), ("OWRT", "12345678"))
         self.assertEqual(self.h.restarts, 1)
         self.assertEqual(self.h.dnsmasq_restarts, 1)
