@@ -1,5 +1,9 @@
 # 更新说明
 
+## 1.4.14
+
+- Telegram（电报）一定走 VPN：域名（telegram.org、t.me 等）和 Telegram 自己公布的服务器 IP 段（软件直接连 IP、不查域名）都放在国内名单前面。没开通（到期、没分固定 IP）时断开，不直连。
+
 ## 1.4.13
 
 - 苹果、微软一定走 VPN（客户的固定 IP）：国内名单里有它们在中国的节点，以前会直连，苹果 ID、微软账号就会看到中国的 IP。现在 apple.com、icloud.com、microsoft.com、outlook.com、office.com、bing.com 等放在国内名单前面，网址的查询（DNS）也经 VPN。带 .cn 的（apple.com.cn、icloud.com.cn，国内运营）照常直连。

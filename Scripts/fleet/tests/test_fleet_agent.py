@@ -294,6 +294,21 @@ class ProxyTests(unittest.TestCase):
         pr = next(r for r in conf["route"]["rules"] if "apple.com" in (r.get("domain_suffix") or []))
         self.assertEqual(pr["action"], "reject")
 
+    def test_telegram_always_via_vpn(self):
+        """1.4.14：Telegram 的域名和它自己的服务器 IP 段一定走 VPN（软件直接连 IP，不查域名）；没开通时断开。"""
+        self.handle("active")
+        rules = self.h.proxy()["route"]["rules"]
+        d = next(r for r in rules if "t.me" in (r.get("domain_suffix") or []))
+        ip = next(r for r in rules if "149.154.160.0/20" in (r.get("ip_cidr") or []))
+        self.assertEqual((d["outbound"], ip["outbound"]), ("vpn", "vpn"))
+        self.assertIn("telegram.org", d["domain_suffix"])
+        geo = next(i for i, r in enumerate(rules) if "rule_set" in r)
+        self.assertLess(rules.index(ip), geo)
+        self.handle("expired")
+        rules = self.h.proxy()["route"]["rules"]
+        ip = next(r for r in rules if "149.154.160.0/20" in (r.get("ip_cidr") or []))
+        self.assertEqual(ip["action"], "reject")
+
     def test_global_mode_sends_china_through_vpn_too(self):
         self.handle("active_global")
         conf = self.h.proxy()
@@ -910,7 +925,7 @@ class RunTests(unittest.TestCase):
         self.assertTrue(self.last_url.startswith("http://100.64.0.9:8080/v1/config?"))
         q = self.query()
         self.assertEqual((q["ver"], q["fw"], q["build"], q["agent"], q["board"], q["ts"], q["pw"], q["err"], q["px"]),
-                         ("", FW_OLD, BUILD_OLD, "1.4.13", BOARD, "1.90.6", "1.14.4", "", ""))
+                         ("", FW_OLD, BUILD_OLD, "1.4.14", BOARD, "1.90.6", "1.14.4", "", ""))
         self.assertEqual((q["ws"], q["wk"]), ("OWRT", "12345678"))
         self.assertEqual(self.h.restarts, 1)
         self.assertEqual(self.h.dnsmasq_restarts, 1)

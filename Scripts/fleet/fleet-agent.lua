@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.13"
+M.VERSION = "1.4.14"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -586,6 +586,14 @@ M.PROXY_DOMAINS = {
 	"onenote.com", "windows.com", "windows.net", "msn.com", "bing.com", "bingapis.com",
 	"azure.com", "azureedge.net", "msftauth.net", "msauth.net", "msidentity.com", "msecnd.net", "msedge.net",
 	"s-microsoft.com", "sfx.ms", "gfx.ms", "aka.ms", "skype.com", "xbox.com", "xboxlive.com", "visualstudio.com",
+	-- Telegram（电报）
+	"telegram.org", "telegram.me", "t.me", "telegra.ph", "telesco.pe", "tdesktop.com", "cdn-telegram.org",
+	"telegram-cdn.org", "graph.org", "comments.app", "fragment.com", "tg.dev",
+}
+-- Telegram 的软件不查域名、直接连它自己的服务器 IP，所以这些 IP 段也一定走 VPN（Telegram 公布的段）
+M.PROXY_IPS = {
+	"91.105.192.0/23", "91.108.4.0/22", "91.108.8.0/21", "91.108.16.0/21", "91.108.56.0/22",
+	"95.161.64.0/20", "149.154.160.0/20", "185.76.151.0/24",
 }
 -- 例外：苹果、微软里费流量、又跟账号无关的“大文件下载”照常直连（动不动几个 GB，走 VPN 太费流量；
 -- 这些下载服务器只管发文件，不看是谁的账号）。放在上面那条前面，所以 microsoft.com、apple.com 下面的这些也直连。
@@ -708,11 +716,15 @@ function M.proxy_config(cfg, rules)
 		action = "route", server = "local" }
 	local proxy_domains = array()
 	for _, d in ipairs(M.PROXY_DOMAINS) do proxy_domains[#proxy_domains + 1] = d end
+	local proxy_ips = array()
+	for _, d in ipairs(M.PROXY_IPS) do proxy_ips[#proxy_ips + 1] = d end
 	if mode == "vpn" then
 		route_rules[#route_rules + 1] = { domain_suffix = proxy_domains, action = "route", outbound = "vpn" }
+		route_rules[#route_rules + 1] = { ip_cidr = proxy_ips, action = "route", outbound = "vpn" }
 		dns_rules[#dns_rules + 1] = { domain_suffix = proxy_domains, action = "route", server = "remote" }
 	else
 		route_rules[#route_rules + 1] = { domain_suffix = proxy_domains, action = "reject" }
+		route_rules[#route_rules + 1] = { ip_cidr = proxy_ips, action = "reject" }
 		dns_rules[#dns_rules + 1] = { domain_suffix = proxy_domains, action = "reject" }
 	end
 	local rule_set
