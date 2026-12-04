@@ -270,7 +270,14 @@ class ProxyTests(unittest.TestCase):
         self.assertIn("updates.cdn-apple.com", up["domain_suffix"])
         self.assertIn("iosapps.itunes.apple.com", up["domain_suffix"])      # App Store 下载应用
         self.assertIn("assets1.xboxlive.com", up["domain_suffix"])          # Xbox 游戏下载
-        self.assertNotIn("icloud.com", up["domain_suffix"])                 # 账号相关照旧走 VPN
+        self.assertNotIn("icloud.com", up["domain_suffix"])                 # 登录、同步记录照旧走 VPN
+        self.assertIn("icloud-content.com", up["domain_suffix"])            # iCloud 照片、备份的文件内容直连
+        self.assertNotIn("icloud-content.com", pr["domain_suffix"])
+        import re
+        rx = re.compile(up["domain_regex"][0])
+        self.assertTrue(rx.match("p55-content.icloud.com"))
+        self.assertFalse(rx.match("p55-contacts.icloud.com"))
+        self.assertFalse(rx.match("p55-content.icloud.com.evil.cn"))
         self.assertLess(rules.index(up), rules.index(pr))
         geo = next(i for i, r in enumerate(rules) if "rule_set" in r)
         self.assertLess(rules.index(pr), geo)                       # 在国内名单前面

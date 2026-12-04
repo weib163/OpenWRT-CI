@@ -577,7 +577,7 @@ M.TUN_NAME = "fleet-tun"
 -- 联网检测（captive.apple.com、www.msftconnecttest.com）在 dnsmasq 那一层就解析到路由器了，不受影响。
 M.PROXY_DOMAINS = {
 	-- 苹果
-	"apple.com", "icloud.com", "icloud-content.com", "mzstatic.com", "apple-cloudkit.com", "cdn-apple.com",
+	"apple.com", "icloud.com", "mzstatic.com", "apple-cloudkit.com", "cdn-apple.com",
 	"aaplimg.com", "apple.news", "itunes.com", "me.com", "mac.com", "apple-dns.net", "apple-livephotoskit.com",
 	"applemusic.com",
 	-- 微软
@@ -608,7 +608,11 @@ M.UPDATE_DIRECT_DOMAINS = {
 	"hls.itunes.apple.com", "hls-svod.itunes.apple.com", "hls-amt.itunes.apple.com",
 	-- 苹果：开发者视频、下载
 	"devstreaming-cdn.apple.com", "download.developer.apple.com",
+	-- 苹果：iCloud 照片、整机备份、iCloud 云盘的文件内容（一次几十 GB）。登录和同步记录照旧走 VPN
+	"icloud-content.com",
 }
+-- iCloud 上传照片、备份走 p数字-content.icloud.com，只能用这种写法对上
+M.UPDATE_DIRECT_REGEX = { "^p[0-9]+-content\\.icloud\\.com$" }
 M.PRIVATE = { "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
 	"192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32" }
 
@@ -696,8 +700,12 @@ function M.proxy_config(cfg, rules)
 	-- 苹果、微软：海外开通时走 VPN（DNS 也经 VPN 查），没开通时断开；插在国内名单前面
 	local update_domains = array()
 	for _, d in ipairs(M.UPDATE_DIRECT_DOMAINS) do update_domains[#update_domains + 1] = d end
-	route_rules[#route_rules + 1] = { domain_suffix = update_domains, action = "route", outbound = "direct" }
-	dns_rules[#dns_rules + 1] = { domain_suffix = update_domains, action = "route", server = "local" }
+	local update_regex = array()
+	for _, d in ipairs(M.UPDATE_DIRECT_REGEX) do update_regex[#update_regex + 1] = d end
+	route_rules[#route_rules + 1] = { domain_suffix = update_domains, domain_regex = update_regex,
+		action = "route", outbound = "direct" }
+	dns_rules[#dns_rules + 1] = { domain_suffix = update_domains, domain_regex = update_regex,
+		action = "route", server = "local" }
 	local proxy_domains = array()
 	for _, d in ipairs(M.PROXY_DOMAINS) do proxy_domains[#proxy_domains + 1] = d end
 	if mode == "vpn" then
