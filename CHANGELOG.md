@@ -1,5 +1,14 @@
 # 更新说明
 
+## NAS 分支（nas，基于 1.4.14）
+
+照片/视频自动备份 + 私有云盘，单独分支，不进主线：
+
+- 留着 GENERAL.txt 里的 Samba4、磁盘管理、分区扩展（主线 PRIVATE.txt 是关掉的，这个分支不关），再加 ext4/exFAT 文件系统支持和 e2fsprogs（mkfs.ext4）。USB 3.0 的移动 SSD 插上就能认，automount 自动挂载。
+- 第一次开机自动建一个 SMB 共享 `backup`，指向 `/mnt`，不许匿名访问。第一次用要在 LuCI（服务 → 网络共享）里给 Samba 加用户、设密码，或者 SSH 进去跑 `smbpasswd -a <用户名>`；手机端 FolderSync 用这个账号连 SMB 做单向上传备份（仅 Wi-Fi + 充电时同步）。
+- Tailscale 已经在固件里了，在外面连 Tailscale 就能访问家里的共享，私有云盘随身取文件。
+- 注意：这个分支和主线的版本号一样（1.4.14），发布包文件名里带分支名区分。NAS 机器不要拿主线版本做批量 OTA，不然 Samba 这些会被刷掉。
+
 ## 1.4.14
 
 - Telegram（电报）一定走 VPN：域名（telegram.org、t.me 等）和 Telegram 自己公布的服务器 IP 段（软件直接连 IP、不查域名）都放在国内名单前面。没开通（到期、没分固定 IP）时断开，不直连。

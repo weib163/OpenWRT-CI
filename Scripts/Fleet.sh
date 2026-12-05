@@ -37,6 +37,8 @@ if [ -n "$WRT_VER" ]; then
 fi
 # 屏幕出厂设置：只有装了屏幕驱动的雅典娜会用到，其他机型开机时自己跳过
 install -m 755 "$SRC/screen-defaults.sh" "$FILES_DIR/etc/uci-defaults/94-fleet-screen"
+# NAS 分支：USB 备份盘的 SMB 共享出厂设置（只在 nas 分支编进去，主线没有这个文件就跳过）
+[ -f "$SRC/nas-share.sh" ] && install -m 755 "$SRC/nas-share.sh" "$FILES_DIR/etc/uci-defaults/95-nas-share"
 
 # 编译号：和发布页文件名里的日期一致，例如 26.11.24-01.23.45
 if [[ "$WRT_DATE" =~ ^[0-9]{2}\.[0-9]{2}\.[0-9]{2}-[0-9]{2}\.[0-9]{2}\.[0-9]{2}$ ]]; then
