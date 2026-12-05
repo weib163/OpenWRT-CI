@@ -818,6 +818,32 @@ class WifiTests(unittest.TestCase):
         self.assertEqual(self.names(), {"radio0": ("Orbyn-4D5E6F", "87654321"), "radio1": ("Orbyn-2.4G", "87654321"),
                                         "radio2": ("Orbyn-5.2G", "87654321")})
 
+    def test_high_five_channel_pinned_to_149(self):
+        """1.4.15：5.8G 天线（硬件 5500 以上）信道自动或在 100-144：固定成 149，国内手机才搜得到；
+        5.2G 天线、已经在 149-165 的不动。"""
+        self.triband(["5.8G", "2.4G", "5.2G"])
+        c = self.h.cursor
+        c.set(c, "wireless", "radio0", "channel", "auto")
+        c.set(c, "wireless", "radio2", "channel", "auto")
+        c.commit(c, "wireless")
+        self.hw("radio0", "phy0", [(5500, False), (5745, False), (5845, False)])
+        self.hw("radio2", "phy2", [(5180, False), (5320, False)])
+        self.h.set_uci("fleet", "main", "wifi", "default")
+        self.h.main("--health")
+        self.assertEqual(self.h.uci_section("wireless", "radio0")["channel"], "149")
+        self.assertEqual(self.h.uci_section("wireless", "radio2")["channel"], "auto")
+        n = self.h.wifi_reloads
+        self.h.main("--health")
+        self.assertEqual(self.h.wifi_reloads, n)   # 改好了不再动
+        c.set(c, "wireless", "radio0", "channel", "157")
+        c.commit(c, "wireless")
+        self.h.main("--health")
+        self.assertEqual(self.h.uci_section("wireless", "radio0")["channel"], "157")
+        c.set(c, "wireless", "radio0", "channel", "100")
+        c.commit(c, "wireless")
+        self.h.main("--health")
+        self.assertEqual(self.h.uci_section("wireless", "radio0")["channel"], "149")
+
     def test_athena_no_hardware_info_still_one_code(self):
         """读不到硬件、两个 5G 信道又都是 36：至少留一个带设备码，不能两个都叫 5.2G。"""
         self.triband(["5.8G", "2.4G", "5.2G"])
@@ -925,7 +951,7 @@ class RunTests(unittest.TestCase):
         self.assertTrue(self.last_url.startswith("http://100.64.0.9:8080/v1/config?"))
         q = self.query()
         self.assertEqual((q["ver"], q["fw"], q["build"], q["agent"], q["board"], q["ts"], q["pw"], q["err"], q["px"]),
-                         ("", FW_OLD, BUILD_OLD, "1.4.14", BOARD, "1.90.6", "1.14.4", "", ""))
+                         ("", FW_OLD, BUILD_OLD, "1.4.15", BOARD, "1.90.6", "1.14.4", "", ""))
         self.assertEqual((q["ws"], q["wk"]), ("OWRT", "12345678"))
         self.assertEqual(self.h.restarts, 1)
         self.assertEqual(self.h.dnsmasq_restarts, 1)

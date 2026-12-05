@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.14"
+M.VERSION = "1.4.15"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -1199,7 +1199,39 @@ end
 
 -- fleet.main.wifi = pending 时设置 WiFi（无线配置还没生成就下一分钟再试）；
 -- 已经设过的，看有没有后来才出现的无线要补（见 wifi_fix）。返回 changed
+-- 5.8G 的信道（1.4.15）：雅典娜 5.8G 那个天线硬件支持 5500-5845MHz，信道“自动”时可能选到 100-144，
+-- 这一段中国不允许用，国内卖的手机根本不扫，就搜不到这个 WiFi（重启一次换一个，时有时无）。
+-- 所以只要是“只管高频段”的天线、信道是自动或者落在 100-144，就固定成 149（中国、美国都能用）。
+-- 你手动设成 149-165 里的别的信道不动。返回 changed
+M.HIGH_FIVE_CHANNEL = "149"
+function M.wifi_fix_high_channel(c)
+	local changed = false
+	c:foreach("wireless", "wifi-device", function(d)
+		local dev = d[".name"]
+		local band = d.band or ""
+		if band ~= "5g" and not tostring(d.hwmode or ""):match("a") then return end
+		local hw = five_hw(dev)
+		if not hw or hw[1] < 5500 then return end -- 只管“只有高频段”的天线
+		local ch = tonumber(d.channel)
+		if ch and ch >= 149 and ch <= 165 then return end
+		c:set("wireless", dev, "channel", M.HIGH_FIVE_CHANNEL)
+		c:delete("wireless", dev, "channels")
+		M.env.log(string.format("%s 的信道从 %s 改成 %s（100-144 在中国不能用，国内手机搜不到）",
+			dev, tostring(d.channel or "自动"), M.HIGH_FIVE_CHANNEL))
+		changed = true
+	end)
+	if changed then c:commit("wireless") end
+	return changed
+end
+
 function M.wifi_apply(c)
+	local ch = M.wifi_fix_high_channel(c)
+	local named = M.wifi_apply_names(c)
+	if ch and not named then M.env.wifi_reload() end -- 起名那一步改了会自己重启 WiFi
+	return ch or named
+end
+
+function M.wifi_apply_names(c)
 	if M.wifi_migrate_prefix(c) then return true end
 	local mode = c:get("fleet", "main", "wifi")
 	if mode ~= "pending" then return M.wifi_fix(c, mode) end
