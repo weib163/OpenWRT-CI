@@ -696,6 +696,15 @@ $("btn-optout").addEventListener("click", function() {
 });
 $("btn-retry").addEventListener("click", function() { runAll(); });
 
+// 从路由器设置页点“开始检测”进来的：“完成”改成回设置页，不显示“不再提示”
+if (/[?&]from=setup\b/.test(location.search)) {
+  $("btn-done").textContent = "完成，回到设置页";
+  $("btn-done").addEventListener("click", function() { setTimeout(function() { location.href = "/"; }, 300); });
+  $("btn-optout").style.display = "none";
+  var sub = document.querySelector(".sub");
+  if (sub) sub.textContent = "检查这台设备的出口、地区和泄漏情况。只检查，不改任何设置。";
+}
+
 buildRows();
 runAll();
 </script>
