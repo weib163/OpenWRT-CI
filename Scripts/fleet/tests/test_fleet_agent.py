@@ -16,12 +16,15 @@ import unittest
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness import TS_STATUS, AgentHarness, load_fixtures  # noqa: E402
+from harness import AGENT, TS_STATUS, AgentHarness, load_fixtures  # noqa: E402
 
 FX = load_fixtures()
 BUILD_OLD = "26.11.20-10.00.00"
 FW_OLD = "1.1.0-26.11.20"
 BOARD = "jdcloud,re-cs-02"
+# 脚本自己的版本号（每次发版都改，测试跟着脚本走，不再写死）
+with open(AGENT, encoding="utf-8") as _f:
+    AGENT_VERSION = re.search(r'^M\.VERSION = "([0-9.]+)"', _f.read(), re.M).group(1)
 PUB = "untrusted comment: fleet firmware signing key public key\nRWQf6LRCGA9i5yJJmB0uO6gNhGeM6A1CLMNHnPeUX4s4lh7Qz7QzQ9wz\n"
 
 
@@ -951,7 +954,7 @@ class RunTests(unittest.TestCase):
         self.assertTrue(self.last_url.startswith("http://100.64.0.9:8080/v1/config?"))
         q = self.query()
         self.assertEqual((q["ver"], q["fw"], q["build"], q["agent"], q["board"], q["ts"], q["pw"], q["err"], q["px"]),
-                         ("", FW_OLD, BUILD_OLD, "1.4.18", BOARD, "1.90.6", "1.14.4", "", ""))
+                         ("", FW_OLD, BUILD_OLD, AGENT_VERSION, BOARD, "1.90.6", "1.14.4", "", ""))
         self.assertEqual((q["ws"], q["wk"]), ("OWRT", "12345678"))
         self.assertEqual(self.h.restarts, 1)
         self.assertEqual(self.h.dnsmasq_restarts, 1)
