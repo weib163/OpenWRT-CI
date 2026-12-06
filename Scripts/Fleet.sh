@@ -364,6 +364,12 @@ EOF
 mkdir -p "$FILES_DIR/www/fleet-setup/cgi-bin" "$FILES_DIR/www/fleet-setup/pay"
 install -m 644 "$SRC/setup-page.html" "$FILES_DIR/www/fleet-setup/index.html"
 install -m 644 "$SRC/portal.html" "$FILES_DIR/www/fleet-setup/portal.html"
+# 页面版本记号：手机浏览器常把老的设置页缓存着，升级后还看到旧页面（新功能不显示）。
+# 每次编译生成一个记号，同时写进页面和 page-rev.txt；页面打开时读一下 page-rev.txt（带时间戳不走缓存），
+# 对不上就说明自己是缓存里的老页面，自动换成新的一次
+PAGE_REV="$(date -u +%y%m%d%H%M%S)-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+sed -i "s/@PAGE_REV@/$PAGE_REV/" "$FILES_DIR/www/fleet-setup/index.html" "$FILES_DIR/www/fleet-setup/portal.html"
+printf '%s\n' "$PAGE_REV" > "$FILES_DIR/www/fleet-setup/page-rev.txt"
 cat > "$FILES_DIR/www/fleet-setup/cgi-bin/api" <<'EOF'
 #!/usr/bin/lua
 dofile("/usr/share/fleet/fleet-setup.lua").cgi()

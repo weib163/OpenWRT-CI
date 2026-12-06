@@ -225,6 +225,14 @@ footer{text-align:center;font-size:12px;color:var(--mut);padding-top:2px}
 </main>
 
 <script>
+// 升级后浏览器可能还拿着缓存里的老页面：和路由器上的记号对一下，不一样就换成新页面（只试一次）
+(function(){var rev="@PAGE_REV@";if(rev.charAt(0)==="@")return;
+  fetch("/page-rev.txt?t="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){
+    t=(t||"").trim();if(!t||t===rev)return;
+    var ps=new URLSearchParams(location.search);if(ps.get("r")===t)return;
+    ps.set("r",t);location.replace(location.pathname+"?"+ps.toString())
+  }).catch(function(){})})();
+
 "use strict";
 const $=id=>document.getElementById(id);
 const STATUS={active:"正常",expired:"已到期：续费后 1 分钟内恢复",limited:"流量用完了",disabled:"已停用",pending:"还没开通：付款后开通",no_nodes:"暂时没有可用线路"};

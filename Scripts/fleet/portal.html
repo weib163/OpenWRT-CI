@@ -211,6 +211,14 @@ button:focus-visible,a.btn:focus-visible{outline:2px solid var(--acc-text);outli
 </div>
 
 <script>
+// 升级后浏览器可能还拿着缓存里的老页面：和路由器上的记号对一下，不一样就换成新页面（只试一次）
+(function(){var rev="@PAGE_REV@";if(rev.charAt(0)==="@")return;
+  fetch("/page-rev.txt?t="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.text():""}).then(function(t){
+    t=(t||"").trim();if(!t||t===rev)return;
+    var ps=new URLSearchParams(location.search);if(ps.get("r")===t)return;
+    ps.set("r",t);location.replace(location.pathname+"?"+ps.toString())
+  }).catch(function(){})})();
+
 "use strict";
 // 检测结果只在页面里显示，不上传、不保存。
 // 每项结果：st 是 ok（通过）/ fail（失败）/ unknown（测不出来）/ warn（提醒，不算失败）/ info（只展示）
