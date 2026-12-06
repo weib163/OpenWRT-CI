@@ -324,9 +324,11 @@ function renderPay(s){
   $("paytext").textContent=s.pay_text||"";
   const pl=$("plans");pl.replaceChildren();pl.classList.toggle("hide",!prices.length);
   for(const p of prices){const b=el("button","plan"+(prices.length===1?" only":""));b.type="button";b.dataset.id=p.id;b.setAttribute("role","radio");
-    const price=el("b","",yuan(p.fen));price.append(el("small",""," / "+period(p.days)));b.append(el("span","",p.name),price);
+    const price=el("b","",yuan(p.fen));price.append(el("small",""," / "+(p.kind==="traffic"?"一次":period(p.days))));b.append(el("span","",p.name),price);
     if(prices.length>1)b.onclick=()=>pickPlan(p.id);pl.append(b)}
-  if(prices.length&&!prices.some(p=>p.id===payPlan))pickPlan(prices[0].id);else pickPlan(payPlan);
+  // 流量用完了：默认选第一个流量包；别的情况默认选续费套餐
+  const first=(s.status==="limited"&&prices.find(p=>p.kind==="traffic"))||prices.find(p=>p.kind!=="traffic")||prices[0];
+  if(prices.length&&!prices.some(p=>p.id===payPlan))pickPlan(first.id);else pickPlan(payPlan);
   if(!prices.length)payPlan="";
   const seg=$("seg");seg.replaceChildren();seg.classList.toggle("hide",chs.length<2);
   for(const ch of chs){const b=el("button","",CH[ch][0]+"支付");b.type="button";b.dataset.ch=ch;b.setAttribute("role","tab");b.onclick=()=>pickCh(ch);seg.append(b)}

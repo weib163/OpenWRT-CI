@@ -951,7 +951,7 @@ class RunTests(unittest.TestCase):
         self.assertTrue(self.last_url.startswith("http://100.64.0.9:8080/v1/config?"))
         q = self.query()
         self.assertEqual((q["ver"], q["fw"], q["build"], q["agent"], q["board"], q["ts"], q["pw"], q["err"], q["px"]),
-                         ("", FW_OLD, BUILD_OLD, "1.4.17", BOARD, "1.90.6", "1.14.4", "", ""))
+                         ("", FW_OLD, BUILD_OLD, "1.4.18", BOARD, "1.90.6", "1.14.4", "", ""))
         self.assertEqual((q["ws"], q["wk"]), ("OWRT", "12345678"))
         self.assertEqual(self.h.restarts, 1)
         self.assertEqual(self.h.dnsmasq_restarts, 1)
@@ -1031,6 +1031,19 @@ class RunTests(unittest.TestCase):
         self.h.main()
         self.assertFalse(json.loads(self.h.files["/www/fleet-setup/pay/info.json"])["prices"])
         self.assertFalse(self.h.to_py(self.h.M.status_info())["prices"])
+
+    def test_traffic_packs_are_kept(self):
+        """1.4.18：流量包带 kind=traffic、gb，登录页上按“一次”显示；不对的 gb 只丢掉流量标记。"""
+        r = resp("expired_prices")
+        r["pay"]["prices"] = [{"id": "home-m", "name": "家用", "fen": 12000, "days": 30},
+                              {"id": "t30", "name": "加流量 30G", "fen": 2700, "days": 30, "kind": "traffic", "gb": 30},
+                              {"id": "t10", "name": "加流量 10G", "fen": 900, "days": 30, "kind": "traffic", "gb": "x"}]
+        self.serve(r)
+        self.h.main()
+        got = self.h.to_py(self.h.M.status_info())["prices"]
+        self.assertEqual((got[1].get("kind"), got[1].get("gb")), ("traffic", 30))
+        self.assertNotIn("kind", got[2])
+        self.assertNotIn("kind", got[0])
 
     def test_bad_prices_are_dropped_without_blocking_sync(self):
         good = {"id": "home-m", "name": "家用", "fen": 12000, "days": 30}

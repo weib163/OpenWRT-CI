@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.17"
+M.VERSION = "1.4.18"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -365,7 +365,13 @@ function M.validate_pay(p)
 			if id and #id <= 32 and id:match("^[a-z0-9][a-z0-9_%-]*$") and pname and #pname >= 1 and #pname <= 120
 				and not pname:find("[%z\1-\31\127]") and fen and fen >= 1 and fen <= 10000000 and fen == math.floor(fen)
 				and days and days >= 1 and days <= 3660 and days == math.floor(days) then
-				prices[#prices + 1] = { id = id, name = pname, fen = fen, days = days }
+				local item = { id = id, name = pname, fen = fen, days = days }
+				-- 1.4.18 起：流量包（kind = traffic、gb = 多少 G），登录页上单独一排、不按“每月”显示
+				local gb = tonumber(x.gb)
+				if x.kind == "traffic" and gb and gb >= 1 and gb <= 100000 and gb == math.floor(gb) then
+					item.kind, item.gb = "traffic", gb
+				end
+				prices[#prices + 1] = item
 			else
 				prices = {}
 				break
@@ -3324,7 +3330,8 @@ function M.status_info()
 	local prices = array()
 	for _, x in ipairs((pay and type(pay.prices) == "table") and pay.prices or {}) do
 		if type(x) == "table" and type(x.id) == "string" and type(x.name) == "string" and tonumber(x.fen) and tonumber(x.days) then
-			prices[#prices + 1] = { id = x.id, name = x.name, fen = tonumber(x.fen), days = tonumber(x.days) }
+			prices[#prices + 1] = { id = x.id, name = x.name, fen = tonumber(x.fen), days = tonumber(x.days),
+				kind = x.kind == "traffic" and "traffic" or nil, gb = x.kind == "traffic" and tonumber(x.gb) or nil }
 		end
 	end
 	return {
