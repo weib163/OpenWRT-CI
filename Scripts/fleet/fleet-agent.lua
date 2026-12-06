@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.19"
+M.VERSION = "1.4.20"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -58,6 +58,9 @@ M.TRAFFIC_FILE = "/tmp/fleet/traffic.json"
 M.CHECK_TRIES_FILE = "/tmp/fleet/check-tries"
 M.ACTION_FILE = "/etc/fleet/action.json" -- 最近一次远程操作和它的回执有没有送到
 M.DIAG_FILE = "/tmp/fleet/diag.txt"
+-- 开机自检自愈（1.4.20）：每次开机一份结果，放内存盘
+M.BOOT_CHECK_FILE = "/tmp/fleet/bootcheck.json"
+M.HEAL_WAIT = 20 -- 重启完服务等多少秒再查一遍
 M.HEALTH_DAYS = 7
 M.CHECK_AFTER = 240 -- 开机 4 分钟后自检
 M.CHECK_TRIES = 5 -- 连续 5 分钟不过才算不过（宽带临时断一下这种不算）
@@ -496,6 +499,9 @@ function M.validate(r)
 	-- 1.4.19 起：本月套餐流量用了八成（80）、九成五（95）：登录页、屏幕提醒加流量。别的值不认
 	local q = tonumber(r.quota_warn)
 	out.quota_warn = (q == 80 or q == 95) and q or nil
+	-- 1.4.20 起：到期宽限。原到期日（expire_at）过了，海外还能用到 grace_until；不对的值不认（不影响别的）
+	local g = tonumber(r.grace_until)
+	if g and g > 0 and g <= 4102444800 and (not out.expire_at or g > out.expire_at) then out.grace_until = math.floor(g) end
 	return out
 end
 
@@ -1652,6 +1658,12 @@ function M.screen_message(ctx)
 	local text = SCREEN_STATUS_TEXT[ctx.status or ""]
 	if text then return text, false end
 	local now = ctx.now or 0
+	-- 到期宽限里（原到期日过了，海外还能用几天）：催续费
+	if ctx.status == "active" and type(ctx.expire_at) == "number" and type(ctx.grace_until) == "number"
+		and ctx.expire_at <= now and now < ctx.grace_until then
+		local days = math.ceil((ctx.grace_until - now) / 86400)
+		return days <= 1 and "EXPIRED PAY TODAY" or ("EXPIRED PAY IN " .. days .. "D"), false
+	end
 	if ctx.status == "active" and type(ctx.expire_at) == "number" and ctx.expire_at - now <= 7 * 86400 then
 		local days = math.max(0, math.ceil((ctx.expire_at - now) / 86400))
 		return days == 0 and "EXP TODAY" or ("EXP " .. days .. "D"), false
@@ -2207,6 +2219,18 @@ function M.health_query(build)
 	if mem then q = q .. "&mem=" .. mem end
 	local kbps = M.traffic_kbps(M.read_json(M.TRAFFIC_FILE) or {}, now, 600)
 	if kbps then q = q .. "&kbps=" .. kbps end
+	-- 开机自检自愈（1.4.20）：有修过或者还不行的项才报（这次开机一直报）
+	local bc = M.read_json(M.BOOT_CHECK_FILE)
+	if bc and tonumber(bc.at) and (#(bc.fixed or {}) > 0 or #(bc.fail or {}) > 0) then
+		local function codes(list)
+			local out = {}
+			for _, x in ipairs(list or {}) do
+				if type(x) == "string" and x:match("^%l%l+$") and #out < 10 then out[#out + 1] = x end
+			end
+			return table.concat(out, ",")
+		end
+		q = q .. "&bc=" .. urlencode(codes(bc.fixed) .. ":" .. codes(bc.fail) .. ":" .. math.floor(tonumber(bc.at)))
+	end
 	-- 新系统的自检结果：报 24 小时
 	local u = M.read_json(M.UPGRADE_FILE)
 	if build ~= "" and u and u.build == build and type(u.chk) == "string" and u.chk:match("^[a-z,]+$")
@@ -2354,6 +2378,9 @@ function M.extra_query(c, now)
 	-- eMMC 寿命：两个数（0x01 到 0x0b，每 1 代表用掉 10%），报大的那个
 	local a, b = (M.env.read("/sys/block/mmcblk0/device/life_time") or ""):match("0x(%x+)%s+0x(%x+)")
 	if a then q = q .. "&em=" .. math.max(tonumber(a, 16), tonumber(b, 16)) end
+	-- eMMC 备用块（1.4.20）：0x01 正常，0x02 用掉八成（预警），0x03 快没了
+	local eol = tonumber((M.env.read("/sys/block/mmcblk0/device/pre_eol_info") or ""):match("0x(%x+)") or "", 16)
+	if eol and eol >= 1 and eol <= 3 then q = q .. "&eol=" .. eol end
 	local out = M.outage_report(now)
 	if out then q = q .. "&out=" .. out end
 	local net = M.read_json(M.NET_FILE)
@@ -2440,6 +2467,68 @@ function M.post_upgrade_check(ctx)
 	M.env.log(result == "ok" and ("升级后自检通过（" .. build .. "）")
 		or ("升级后自检没过：" .. result .. "（" .. build .. "）"))
 	return result
+end
+
+-- ------------------------------------------------------------ 开机自检自愈（1.4.20）
+-- 每次开机 4 分钟后查一遍各项（和升级后自检同一套）。自己能修的，重启一次对应的服务再查：
+-- WiFi、家里网络和 DNS（dnsmasq）、代理和海外链路（重启代理）、管理通道、屏幕、上网设置页、网页终端。
+-- 宽带是外面的问题，修不了也不报（断网另有记录）；宽带还没通就等通了再查（最多等半小时）。
+-- 每次开机只做一次，不重启路由器（免得反复重启）。
+-- 刚升级上来的：等升级后自检出了结果再做（不然升级带来的毛病被悄悄修掉，服务器看不到）。
+-- 返回有没有要报给服务器的（修过、或者还不行）
+local HEAL = {
+	wifi = function() M.env.run("( wifi up ) >/dev/null 2>&1") end,
+	lan = function() M.env.restart_dnsmasq() end,
+	dns = function() M.env.restart_dnsmasq() end,
+	ts = function() M.env.restart_tailscale() end,
+	screen = function() M.env.restart_screen() end,
+	setup = function() M.env.run("/etc/init.d/uhttpd restart >/dev/null 2>&1") end,
+	tty = function() M.env.run("/etc/init.d/ttyd restart >/dev/null 2>&1") end,
+	proxy = function() restart_proxy() end,
+	chain = function() restart_proxy() end,
+}
+local HEAL_SAME = { lan = "dnsmasq", dns = "dnsmasq", proxy = "proxy", chain = "proxy" }
+
+function M.boot_heal(ctx)
+	local up = M.uptime() or 0
+	if up < M.CHECK_AFTER then return false end
+	local bid = trim(M.env.read("/proc/sys/kernel/random/boot_id"))
+	local done = M.read_json(M.BOOT_CHECK_FILE)
+	if done and done.boot_id == bid then return false end
+	local build = M.build_id()
+	local u = M.read_json(M.UPGRADE_FILE)
+	if build ~= "" and u and u.build ~= build then return false end -- 升级后自检还没出结果
+	if M.wan_up() == false and up < 1800 then return false end -- 宽带还没通
+	local function check()
+		local out = {}
+		for _, code in ipairs(M.self_check(nil, ctx)) do
+			if code ~= "wan" then out[#out + 1] = code end
+		end
+		return out
+	end
+	local fails = check()
+	local fixed, fail = array(), array()
+	if #fails > 0 then
+		local did = {}
+		for _, code in ipairs(fails) do
+			local key = HEAL_SAME[code] or code
+			if HEAL[code] and not did[key] then
+				did[key] = true
+				M.env.log("开机自检：" .. code .. " 不正常，重启对应的服务")
+				pcall(HEAL[code])
+			end
+		end
+		M.env.sleep(M.HEAL_WAIT)
+		local still = {}
+		for _, code in ipairs(check()) do still[code] = true end
+		for _, code in ipairs(fails) do
+			if still[code] then fail[#fail + 1] = code else fixed[#fixed + 1] = code end
+		end
+		M.env.log("开机自检：" .. (#fixed > 0 and ("修好了 " .. table.concat(fixed, ",")) or "")
+			.. (#fixed > 0 and #fail > 0 and "；" or "") .. (#fail > 0 and ("还不行 " .. table.concat(fail, ",")) or ""))
+	end
+	M.write_json(M.BOOT_CHECK_FILE, { boot_id = bid, at = M.env.now() - up, fixed = fixed, fail = fail })
+	return #fixed > 0 or #fail > 0
 end
 
 -- ------------------------------------------------------------ 远程操作（1.4.3）
@@ -2782,6 +2871,8 @@ function M.run(opts)
 	if full then expire_at = cfg.expire_at end
 	local quota_warn = tonumber(state.quota_warn)
 	if full then quota_warn = cfg.quota_warn end
+	local grace_until = tonumber(state.grace_until)
+	if full then grace_until = cfg.grace_until end
 	-- 注意不能写成 unchanged and state.version or resp.version：state.version 被清空（上次的完整配置丢了）时
 	-- 会落到回复里的版本号，路由器就一直拿“没变化”，再也要不到完整配置
 	local version = resp.version
@@ -2794,6 +2885,7 @@ function M.run(opts)
 		egress = egress,
 		expire_at = expire_at,
 		quota_warn = quota_warn,
+		grace_until = grace_until,
 		-- 时区刚设好或变了：屏幕连续 3 天提醒客户改手机时区
 		tz_at = res.tz and M.env.now() or state.tz_at,
 		tz_label = cfg.timezone and cfg.timezone.label or state.tz_label,
@@ -2805,6 +2897,7 @@ function M.run(opts)
 	if new_state.version ~= state.version or new_state.status ~= state.status or new_state.chain ~= state.chain
 		or new_state.egress ~= state.egress or new_state.notice ~= state.notice
 		or new_state.expire_at ~= state.expire_at or new_state.tz_at ~= state.tz_at or new_state.quota_warn ~= state.quota_warn
+		or new_state.grace_until ~= state.grace_until
 		or new_state.tz_label ~= state.tz_label or new_state.tz_zone ~= state.tz_zone then
 		M.write_json(M.STATE_FILE, new_state) -- 只在有变化时写闪存
 	end
@@ -3053,6 +3146,12 @@ function M.health_run()
 	local cok, checked = pcall(M.post_upgrade_check, { state = state, ts_up = ts_up })
 	if not cok then M.env.log("升级后自检出错：" .. tostring(checked)) end
 	if fleet_on and cok and checked then sync({ now = true }) end
+	-- 每次开机：自检，能修的自己修（结果报给服务器）
+	if fleet_on then
+		local bok, healed = pcall(M.boot_heal, { state = state, ts_up = ts_up })
+		if not bok then M.env.log("开机自检出错：" .. tostring(healed)) end
+		if bok and healed then sync({ now = true }) end
+	end
 	-- 管理页刚续费、改了设置：服务器说有变化就马上同步（不用等 10 分钟）；有远程操作就做
 	if fleet_on and ts_up then
 		local want_sync, act, base = M.ping(conf, ts, state)
@@ -3094,7 +3193,7 @@ function M.health_run()
 		status = state.status, notice = M.clean_notice(state.notice),
 		chain = state.chain, now = M.env.now(),
 		expire_at = tonumber(state.expire_at), tz_at = tonumber(state.tz_at), tz_label = state.tz_label,
-		quota_warn = tonumber(state.quota_warn),
+		quota_warn = tonumber(state.quota_warn), grace_until = tonumber(state.grace_until),
 		lan_ip = lan_ip and M.is_ipv4(lan_ip) and lan_ip or nil,
 	})
 	return 0
@@ -3360,6 +3459,7 @@ function M.status_info()
 		chain = type(state.chain) == "string" and state.chain or "",
 		expire_at = tonumber(state.expire_at),
 		quota_warn = tonumber(state.quota_warn) or 0, -- 1.4.19：本月流量用了八成（80）、九成五（95）
+		grace_until = tonumber(state.grace_until), -- 1.4.20：到期宽限到哪天（原到期日过了还能用到这天）
 		tz = type(state.tz_label) == "string" and state.tz_label or "",
 		tz_zone = type(state.tz_zone) == "string" and state.tz_zone or "",
 		ssid = ssid or "",

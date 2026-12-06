@@ -256,6 +256,8 @@ function overseas(s){
   if(!s.status)return["还没和服务器同步","mut"];
   return[STATUS[s.status]||s.status,s.status==="no_nodes"?"warn":"bad"];
 }
+// 到期宽限（1.4.20）：原到期日过了，海外还能用到 grace_until
+function inGrace(s){return s.status==="active"&&s.grace_until>0&&s.expire_at>0&&s.expire_at*1000<=Date.now()&&s.grace_until*1000>Date.now()}
 // 顶上那一句话：最要紧的一件事
 function headline(s){
   if(s.wan_up===false)return["宽带没连上","bad","检查网线，或在下面登录后改宽带设置"];
@@ -263,6 +265,7 @@ function headline(s){
   if(s.status==="active"){
     if(s.chain==="down")return["海外线路故障","bad","客服会尽快处理"];
     if(s.chain==="noip")return["还没分配线路","warn","请联系客服，报左边的设备码"];
+    if(inGrace(s))return["已到期，请尽快续费","bad","宽限到 "+fmtDate(s.grace_until)+"，这之前续费不断网"];
     const buy=Array.isArray(s.prices)&&s.prices.some(p=>p&&p.kind==="traffic")?"下面可以直接加流量":"联系客服加流量";
     if(s.quota_warn>=95)return["本月流量就快用完了","bad","用完会停，"+buy];
     if(s.quota_warn>=80)return["本月流量快用完了","warn","已经用了八成，"+buy];
@@ -283,7 +286,7 @@ function renderStatus(s){
   const o=overseas(s);box.append(row("海外网络",o[0],o[1]));
   if(s.status==="active"&&s.quota_warn>=80)box.append(row("本月流量",s.quota_warn>=95?"用了九成五，快用完了":"用了八成",s.quota_warn>=95?"bad":"warn"));
   if(s.expire_at){const left=Math.ceil((s.expire_at*1000-Date.now())/86400000);
-    box.append(row("到期",fmtDate(s.expire_at)+(left>=0?"（还剩 "+left+" 天）":"（已过期）"),left<0?"bad":left<=7?"warn":""))}
+    box.append(row("到期",fmtDate(s.expire_at)+(inGrace(s)?"（已到期，宽限到 "+fmtDate(s.grace_until)+"）":left>=0?"（还剩 "+left+" 天）":"（已过期）"),left<0?"bad":left<=7?"warn":""))}
   if(s.tz)box.append(row("时区",(s.tz_zone?s.tz_zone.replace(/_/g," ")+"，":"")+s.tz+"：请把手机、电脑的时区改成这个",""));
   box.append(row("管理通道",s.ts_up?"正常":"没连上",s.ts_up?"ok":"warn"));
   if(s.ssid)box.append(row("WiFi 名字",s.ssid+(s.ssid24?"（2.4G 的叫 "+s.ssid24+"）":"")));
@@ -321,12 +324,13 @@ function renderPay(s){
   // 到期、没开通的：这一块排到状态前面，一打开就看到
   // 流量快用完了（服务器说用了八成以上）：也排到前面，默认选上次买的流量包
   const low=s.status==="active"&&s.quota_warn>=80&&prices.some(p=>p.kind==="traffic");
-  const urgent=["expired","limited","pending","disabled"].includes(s.status)||low;
+  const grace=inGrace(s);
+  const urgent=["expired","limited","pending","disabled"].includes(s.status)||low||grace;
   card.style.order=urgent?"2":"4";card.classList.toggle("alert",urgent);
   const tag=$("paytag");tag.classList.toggle("hide",!urgent);
-  if(urgent){tag.className="tag "+(s.status==="pending"||low&&s.quota_warn<95?"warn":"bad");
-    tag.textContent=low?"流量快用完了":{expired:"已到期",limited:"流量用完了",pending:"还没开通",disabled:"已停用"}[s.status]}
-  const key=JSON.stringify([s.pay_version,prices,s.pay_text,svc,low,s.pay_prefer]);
+  if(urgent){tag.className="tag "+(s.status==="pending"||low&&s.quota_warn<95&&!grace?"warn":"bad");
+    tag.textContent=grace?"已到期":low?"流量快用完了":{expired:"已到期",limited:"流量用完了",pending:"还没开通",disabled:"已停用"}[s.status]}
+  const key=JSON.stringify([s.pay_version,prices,s.pay_text,svc,low,s.pay_prefer,grace]);
   if(key===payKey)return;payKey=key;payFiles=files;payVer=s.pay_version||"";
   $("paytext").textContent=s.pay_text||"";
   const pl=$("plans");pl.replaceChildren();pl.classList.toggle("hide",!prices.length);
