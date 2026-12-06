@@ -362,13 +362,25 @@ EOF
 
 # 上网设置页：独立的 uhttpd（81 端口），家里打开 http://路由器地址（80 端口）由防火墙转过来
 mkdir -p "$FILES_DIR/www/fleet-setup/cgi-bin" "$FILES_DIR/www/fleet-setup/pay"
-install -m 644 "$SRC/setup-page.html" "$FILES_DIR/www/fleet-setup/index.html"
+install -m 644 "$SRC/setup-page.html" "$FILES_DIR/www/fleet-setup/page.html"
 install -m 644 "$SRC/portal.html" "$FILES_DIR/www/fleet-setup/portal.html"
+# 首页只是个跳板，内容永远不变（被浏览器缓存也没关系）：读一下 page-rev.txt（带时间戳不走缓存），
+# 跳到 page.html?r=记号。每次编译记号都不一样，浏览器就不会拿着缓存里的老设置页给客户看
+cat > "$FILES_DIR/www/fleet-setup/index.html" <<'EOF'
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>上网设置</title></head><body style="font:15px system-ui,sans-serif;color:#71717a;text-align:center;padding-top:40vh">
+<p>正在打开上网设置…</p><noscript><a href="/page.html">点这里打开上网设置</a></noscript>
+<script>
+(function(){function go(r){location.replace("/page.html?r="+encodeURIComponent(r)+location.hash)}
+try{fetch("/page-rev.txt?t="+Date.now(),{cache:"no-store"}).then(function(x){return x.ok?x.text():""})
+.then(function(t){go((t||"").trim()||Date.now())}).catch(function(){go(Date.now())})}catch(e){go(Date.now())}})();
+</script></body></html>
+EOF
 # 页面版本记号：手机浏览器常把老的设置页缓存着，升级后还看到旧页面（新功能不显示）。
 # 每次编译生成一个记号，同时写进页面和 page-rev.txt；页面打开时读一下 page-rev.txt（带时间戳不走缓存），
 # 对不上就说明自己是缓存里的老页面，自动换成新的一次
 PAGE_REV="$(date -u +%y%m%d%H%M%S)-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-sed -i "s/@PAGE_REV@/$PAGE_REV/" "$FILES_DIR/www/fleet-setup/index.html" "$FILES_DIR/www/fleet-setup/portal.html"
+sed -i "s/@PAGE_REV@/$PAGE_REV/" "$FILES_DIR/www/fleet-setup/page.html" "$FILES_DIR/www/fleet-setup/portal.html"
 printf '%s\n' "$PAGE_REV" > "$FILES_DIR/www/fleet-setup/page-rev.txt"
 cat > "$FILES_DIR/www/fleet-setup/cgi-bin/api" <<'EOF'
 #!/usr/bin/lua
