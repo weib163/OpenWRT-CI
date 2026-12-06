@@ -1045,6 +1045,26 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("kind", got[2])
         self.assertNotIn("kind", got[0])
 
+    def test_quota_warning_and_preferred_pack(self):
+        """1.4.19：服务器说本月流量用了八成（quota_warn=80）、九成五（95）：登录页和屏幕提醒；
+        pay.prefer 是上次买的流量包，登录页默认选它。别的值不认。"""
+        r = resp("active")
+        r["quota_warn"] = 80
+        r["pay"]["prices"] = [{"id": "t10", "name": "加流量 10G", "fen": 900, "days": 30, "kind": "traffic", "gb": 10},
+                              {"id": "t30", "name": "加流量 30G", "fen": 2700, "days": 30, "kind": "traffic", "gb": 30}]
+        r["pay"]["prefer"] = "t30"
+        self.serve(r)
+        self.h.main()
+        info = self.h.to_py(self.h.M.status_info())
+        self.assertEqual((info["quota_warn"], info["pay_prefer"]), (80, "t30"))
+        for bad in (50, "x", 100, None):
+            r2 = resp("active")
+            r2["quota_warn"] = bad
+            self.assertIsNone(self.h.to_py(self.h.validate(r2)[0]).get("quota_warn"), bad)
+        r3 = resp("active")
+        r3["pay"]["prefer"] = "t99"  # 价格表里没有：不认
+        self.assertIsNone(self.h.to_py(self.h.validate(r3)[0])["pay"].get("prefer"))
+
     def test_bad_prices_are_dropped_without_blocking_sync(self):
         good = {"id": "home-m", "name": "家用", "fen": 12000, "days": 30}
         for bad in ("x", [good] * 13, [dict(good, id="Bad Id")], [dict(good, id="a;reboot")], [dict(good, fen=0)],
@@ -1610,6 +1630,11 @@ class HealthTests(unittest.TestCase):
             self.h.now = 1800000060  # 长期提示隔一分钟才插播一次
             self.health()
             self.assertEqual(len(self.screen_cmds()), n)
+        # 1.4.19：本月流量快用完了
+        self.h.files["/etc/fleet/state.json"] = json.dumps({"status": "active", "quota_warn": 95})
+        self.h.now = 1800000000
+        self.health()
+        self.assertIn("'show 15 %s\\n' 'DATA 95%'", self.screen_cmds()[-1])
         # 后台留言比账号状态优先
         self.h.now = 1800000000
         self.h.files["/etc/fleet/state.json"] = json.dumps({"status": "expired", "notice": "PAY BY 12-01"})

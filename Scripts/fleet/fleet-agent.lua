@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.18"
+M.VERSION = "1.4.19"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -378,7 +378,12 @@ function M.validate_pay(p)
 			end
 		end
 	end
-	return { version = version:lower(), text = text or "", contact = contact or "", files = files, prices = prices }
+	-- 1.4.19 起：登录页上默认选哪一档（上次买的流量包，一键再买）；得是价格表里有的
+	local prefer = str(p.prefer)
+	local has = false
+	for _, x in ipairs(prices) do if x.id == prefer then has = true end end
+	return { version = version:lower(), text = text or "", contact = contact or "", files = files, prices = prices,
+		prefer = has and prefer or nil }
 end
 
 -- 客服网站：地址（https://kf.域名/?d=设备码）和这台的二维码图片（另外下载，按 sha256 核对）
@@ -488,6 +493,9 @@ function M.validate(r)
 		end
 	end
 	out.domain_block_domains = block_domains
+	-- 1.4.19 起：本月套餐流量用了八成（80）、九成五（95）：登录页、屏幕提醒加流量。别的值不认
+	local q = tonumber(r.quota_warn)
+	out.quota_warn = (q == 80 or q == 95) and q or nil
 	return out
 end
 
@@ -1648,6 +1656,10 @@ function M.screen_message(ctx)
 		local days = math.max(0, math.ceil((ctx.expire_at - now) / 86400))
 		return days == 0 and "EXP TODAY" or ("EXP " .. days .. "D"), false
 	end
+	-- 本月套餐流量快用完了（服务器只给 80、95 两档）
+	if ctx.status == "active" and (ctx.quota_warn == 80 or ctx.quota_warn == 95) then
+		return "DATA " .. ctx.quota_warn .. "%", false
+	end
 	if ctx.chain == "noip" and ctx.status == "active" then return "NO IP", false end
 	if type(ctx.tz_at) == "number" and now - ctx.tz_at < 3 * 86400 then
 		local label = type(ctx.tz_label) == "string" and ctx.tz_label:match("^[A-Z0-9+:%-]+$") and ctx.tz_label
@@ -1854,7 +1866,7 @@ function M.sync_pay(base, pay)
 	local prices = array()
 	for _, x in ipairs(pay and pay.prices or {}) do prices[#prices + 1] = x end
 	M.write_json(info_path, { version = want_version, text = pay and pay.text or "", contact = pay and pay.contact or "",
-		files = list, prices = prices })
+		files = list, prices = prices, prefer = pay and pay.prefer or nil })
 	return true
 end
 
@@ -2768,6 +2780,8 @@ function M.run(opts)
 	local unchanged = resp.status == "unchanged"
 	local expire_at = tonumber(state.expire_at)
 	if full then expire_at = cfg.expire_at end
+	local quota_warn = tonumber(state.quota_warn)
+	if full then quota_warn = cfg.quota_warn end
 	-- 注意不能写成 unchanged and state.version or resp.version：state.version 被清空（上次的完整配置丢了）时
 	-- 会落到回复里的版本号，路由器就一直拿“没变化”，再也要不到完整配置
 	local version = resp.version
@@ -2779,6 +2793,7 @@ function M.run(opts)
 		chain = chain,
 		egress = egress,
 		expire_at = expire_at,
+		quota_warn = quota_warn,
 		-- 时区刚设好或变了：屏幕连续 3 天提醒客户改手机时区
 		tz_at = res.tz and M.env.now() or state.tz_at,
 		tz_label = cfg.timezone and cfg.timezone.label or state.tz_label,
@@ -2789,7 +2804,7 @@ function M.run(opts)
 	end
 	if new_state.version ~= state.version or new_state.status ~= state.status or new_state.chain ~= state.chain
 		or new_state.egress ~= state.egress or new_state.notice ~= state.notice
-		or new_state.expire_at ~= state.expire_at or new_state.tz_at ~= state.tz_at
+		or new_state.expire_at ~= state.expire_at or new_state.tz_at ~= state.tz_at or new_state.quota_warn ~= state.quota_warn
 		or new_state.tz_label ~= state.tz_label or new_state.tz_zone ~= state.tz_zone then
 		M.write_json(M.STATE_FILE, new_state) -- 只在有变化时写闪存
 	end
@@ -3079,6 +3094,7 @@ function M.health_run()
 		status = state.status, notice = M.clean_notice(state.notice),
 		chain = state.chain, now = M.env.now(),
 		expire_at = tonumber(state.expire_at), tz_at = tonumber(state.tz_at), tz_label = state.tz_label,
+		quota_warn = tonumber(state.quota_warn),
 		lan_ip = lan_ip and M.is_ipv4(lan_ip) and lan_ip or nil,
 	})
 	return 0
@@ -3343,6 +3359,7 @@ function M.status_info()
 		status = type(state.status) == "string" and state.status or "",
 		chain = type(state.chain) == "string" and state.chain or "",
 		expire_at = tonumber(state.expire_at),
+		quota_warn = tonumber(state.quota_warn) or 0, -- 1.4.19：本月流量用了八成（80）、九成五（95）
 		tz = type(state.tz_label) == "string" and state.tz_label or "",
 		tz_zone = type(state.tz_zone) == "string" and state.tz_zone or "",
 		ssid = ssid or "",
@@ -3354,6 +3371,7 @@ function M.status_info()
 		pay_files = files,
 		pay_version = (pay and type(pay.version) == "string") and pay.version or "",
 		prices = prices,
+		pay_prefer = (pay and type(pay.prefer) == "string") and pay.prefer or "",
 	}
 end
 

@@ -263,6 +263,9 @@ function headline(s){
   if(s.status==="active"){
     if(s.chain==="down")return["海外线路故障","bad","客服会尽快处理"];
     if(s.chain==="noip")return["还没分配线路","warn","请联系客服，报左边的设备码"];
+    const buy=Array.isArray(s.prices)&&s.prices.some(p=>p&&p.kind==="traffic")?"下面可以直接加流量":"联系客服加流量";
+    if(s.quota_warn>=95)return["本月流量就快用完了","bad","用完会停，"+buy];
+    if(s.quota_warn>=80)return["本月流量快用完了","warn","已经用了八成，"+buy];
     return["一切正常","ok",""]}
   if(s.status==="expired")return["已到期","bad","续费后 1 分钟内自动恢复"];
   if(s.status==="limited")return["流量用完了","bad","续费后 1 分钟内自动恢复"];
@@ -278,6 +281,7 @@ function renderStatus(s){
   const box=$("status");box.replaceChildren();
   box.append(row("宽带（外网）",s.wan_up===true?"已连接":s.wan_up===false?"没连上":"-",s.wan_up===true?"ok":"bad"));
   const o=overseas(s);box.append(row("海外网络",o[0],o[1]));
+  if(s.status==="active"&&s.quota_warn>=80)box.append(row("本月流量",s.quota_warn>=95?"用了九成五，快用完了":"用了八成",s.quota_warn>=95?"bad":"warn"));
   if(s.expire_at){const left=Math.ceil((s.expire_at*1000-Date.now())/86400000);
     box.append(row("到期",fmtDate(s.expire_at)+(left>=0?"（还剩 "+left+" 天）":"（已过期）"),left<0?"bad":left<=7?"warn":""))}
   if(s.tz)box.append(row("时区",(s.tz_zone?s.tz_zone.replace(/_/g," ")+"，":"")+s.tz+"：请把手机、电脑的时区改成这个",""));
@@ -315,19 +319,23 @@ function renderPay(s){
   if(!chs.length&&!s.pay_text&&!prices.length){card.classList.add("hide");return}
   card.classList.remove("hide");
   // 到期、没开通的：这一块排到状态前面，一打开就看到
-  const urgent=["expired","limited","pending","disabled"].includes(s.status);
+  // 流量快用完了（服务器说用了八成以上）：也排到前面，默认选上次买的流量包
+  const low=s.status==="active"&&s.quota_warn>=80&&prices.some(p=>p.kind==="traffic");
+  const urgent=["expired","limited","pending","disabled"].includes(s.status)||low;
   card.style.order=urgent?"2":"4";card.classList.toggle("alert",urgent);
   const tag=$("paytag");tag.classList.toggle("hide",!urgent);
-  if(urgent){tag.className="tag "+(s.status==="pending"?"warn":"bad");tag.textContent={expired:"已到期",limited:"流量用完了",pending:"还没开通",disabled:"已停用"}[s.status]}
-  const key=JSON.stringify([s.pay_version,prices,s.pay_text,svc]);
+  if(urgent){tag.className="tag "+(s.status==="pending"||low&&s.quota_warn<95?"warn":"bad");
+    tag.textContent=low?"流量快用完了":{expired:"已到期",limited:"流量用完了",pending:"还没开通",disabled:"已停用"}[s.status]}
+  const key=JSON.stringify([s.pay_version,prices,s.pay_text,svc,low,s.pay_prefer]);
   if(key===payKey)return;payKey=key;payFiles=files;payVer=s.pay_version||"";
   $("paytext").textContent=s.pay_text||"";
   const pl=$("plans");pl.replaceChildren();pl.classList.toggle("hide",!prices.length);
   for(const p of prices){const b=el("button","plan"+(prices.length===1?" only":""));b.type="button";b.dataset.id=p.id;b.setAttribute("role","radio");
     const price=el("b","",yuan(p.fen));price.append(el("small",""," / "+(p.kind==="traffic"?"一次":period(p.days))));b.append(el("span","",p.name),price);
     if(prices.length>1)b.onclick=()=>pickPlan(p.id);pl.append(b)}
-  // 流量用完了：默认选第一个流量包；别的情况默认选续费套餐
-  const first=(s.status==="limited"&&prices.find(p=>p.kind==="traffic"))||prices.find(p=>p.kind!=="traffic")||prices[0];
+  // 流量用完了、快用完了：默认选上次买的那一档（没买过就第一个流量包），一键再买；别的情况默认选续费套餐
+  const traffic=(s.status==="limited"||low)&&(prices.find(p=>p.id===s.pay_prefer&&p.kind==="traffic")||prices.find(p=>p.kind==="traffic"));
+  const first=traffic||prices.find(p=>p.kind!=="traffic")||prices[0];
   if(prices.length&&!prices.some(p=>p.id===payPlan))pickPlan(first.id);else pickPlan(payPlan);
   if(!prices.length)payPlan="";
   const seg=$("seg");seg.replaceChildren();seg.classList.toggle("hide",chs.length<2);
