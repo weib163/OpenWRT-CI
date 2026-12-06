@@ -117,6 +117,14 @@ if [ ! -f "$SING_BOX_PATCH_SRC" ]; then
 fi
 mkdir -p "$(dirname "$SING_BOX_PATCH_DST")"
 cp -f "$SING_BOX_PATCH_SRC" "$SING_BOX_PATCH_DST" || exit 1
+# 软件源以后再加的补丁（比如 2026-12-06 加的 120-add-homeproxy-native-tools.patch，按测试版写的，
+# 要多一个 Go 依赖，稳定版编不过）一律不要：补丁目录里只留上面这两个
+for f in ./package/packages/sing-box/patches/*; do
+	case "$(basename "$f")" in
+		100-fix-dns-tcp-close.patch|110-homeproxy-dns-ipv6-by-outbound.patch) ;;
+		*) echo "去掉软件源的 sing-box 补丁：$(basename "$f")"; rm -f "$f" ;;
+	esac
+done
 echo "sing-box 补丁已换成 1.14.4 版"
 
 # 网页终端 ttyd：软件源的 ttyd 一启动就退出，加上游的修复（说明见 Scripts/Ttyd.sh）
