@@ -130,6 +130,20 @@ foreach ($pol in @("HKCU:\Software\Policies\Google\Chrome", "HKCU:\Software\Poli
 }
 Write-Host "[好] Chrome/Edge 策略已写（设置页会显示「由组织管理」，属正常）"
 
+# ===== 桌面应用配置里的写死时区 =====
+$cfgPath = Join-Path $env:APPDATA "Claude\claude_desktop_config.json"
+if (Test-Path $cfgPath) {
+  $cfg = Get-Content -Raw $cfgPath
+  if ($cfg -match "Asia/Shanghai|Asia/Chongqing|Asia/Harbin") {
+    Copy-Item $cfgPath "$cfgPath.bak" -Force
+    $cfg = $cfg -replace "Asia/Shanghai|Asia/Chongqing|Asia/Harbin", $IanaTz
+    Set-Content -Encoding UTF8 $cfgPath $cfg
+    Write-Host "[好] 桌面应用配置里写死的中国时区已改成 $IanaTz（原文件备份为 .bak，重启该应用后生效）"
+  } else {
+    Write-Host "[跳过] 桌面应用配置里没有写死的中国时区"
+  }
+}
+
 # ===== 只报告、不自动改的 =====
 $vpn = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match "^(clash|v2ray|xray|sing-box|wireguard|openvpn|tailscale|warp)" } | Select-Object -ExpandProperty ProcessName -Unique
 if ($vpn) { Write-Host "[提醒] 这台电脑上还有代理/VPN 软件在跑：$($vpn -join ', ')。请自己关掉，脚本不会杀进程。" }
