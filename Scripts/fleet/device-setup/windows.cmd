@@ -86,8 +86,11 @@ $backup = @{
   time = (Get-Date).ToString("s")
 }
 $backupPath = Join-Path $env:USERPROFILE "device-setup-backup.json"
-$backup | ConvertTo-Json | Set-Content -Encoding UTF8 $backupPath
 $undoPath = Join-Path $env:USERPROFILE "device-setup-undo.cmd"
+if ((Test-Path $backupPath) -and (Test-Path $undoPath)) {
+  # 已经跑过一次：保留第一次的备份，不然会把「已改过的值」当成原值
+  Write-Host "[跳过] 已有备份（$backupPath），保留最早的原设置，不覆盖"
+} else {
 $undoLines = @(
   '@echo off',
   'rem Undo device setup: restore timezone, language, region; remove browser policies.',
@@ -97,8 +100,10 @@ $undoLines = @(
   'pause'
 )
 $undo = ($undoLines -join "`r`n").Replace('__BACKUP_PATH__', $backupPath)
+$backup | ConvertTo-Json | Set-Content -Encoding UTF8 $backupPath
 Set-Content -Encoding UTF8 $undoPath $undo
 Write-Host "[好] 原设置已备份到 $backupPath，撤销脚本在 $undoPath"
+}
 
 # ===== 用户段 =====
 if (Want "lang") {
