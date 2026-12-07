@@ -134,7 +134,9 @@ Write-Host "[好] Chrome/Edge 策略已写（设置页会显示「由组织管�
 $cfgCandidates = @(
   (Join-Path $env:APPDATA "Claude\claude_desktop_config.json"),
   (Join-Path $env:LOCALAPPDATA "Claude\claude_desktop_config.json"),
-  (Join-Path $env:USERPROFILE ".claude.json")
+  (Join-Path $env:USERPROFILE ".claude.json"),
+  (Join-Path $env:USERPROFILE ".claude\settings.json"),
+  (Join-Path $env:USERPROFILE ".claude\settings.local.json")
 )
 $cfgCandidates += @(Get-ChildItem (Join-Path $env:LOCALAPPDATA "Packages\Claude_*\LocalCache\Roaming\Claude\claude_desktop_config.json") -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 $cfgFound = $false
