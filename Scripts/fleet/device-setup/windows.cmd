@@ -66,7 +66,7 @@ $curAdv = (Get-ItemProperty $advKey -ErrorAction SilentlyContinue).Enabled
 $plan = @()
 if (Want "tz")     { $plan += "时区：$curTz → $WinTz（$City）；关自动时区，自动校时保持开" }
 if (Want "lang")   { $plan += "语言顺序：$($curLangs -join ', ') → $($TargetLangs -join ', ')（保留中文输入法）" }
-if (Want "locale") { $plan += "区域格式：$curCulture → $Culture；国家/地区 GeoId：$curGeo → $GeoId（美国）" }
+if (Want "locale") { $plan += "区域格式：$curCulture → $Culture；国家/地区 GeoId：$curGeo → $GeoId（美国）；Chrome/Edge 显示语言改成 $Culture（网页读到的区域格式跟的是它）" }
 if (Want "geo")    { $plan += "定位：关应用定位；浏览器定位默认拒绝" }
 $plan += "浏览器策略：定位拒绝 / WebRTC 只走代理 UDP / 安全 DNS 关（Chrome 和 Edge）"
 $plan += "广告 ID：关（只管 Windows 应用，不管网页）"
@@ -127,8 +127,10 @@ foreach ($pol in @("HKCU:\Software\Policies\Google\Chrome", "HKCU:\Software\Poli
   Set-ItemProperty $pol -Name DefaultGeolocationSetting -Value 2
   Set-ItemProperty $pol -Name WebRtcIPHandling -Value "disable_non_proxied_udp"
   Set-ItemProperty $pol -Name DnsOverHttpsMode -Value "off"
+  if (Want "locale") { Set-ItemProperty $pol -Name ApplicationLocaleValue -Value $Culture }
 }
 Write-Host "[好] Chrome/Edge 策略已写（设置页会显示「由组织管理」，属正常）"
+if (Want "locale") { Write-Host "[好] Chrome/Edge 显示语言已设为 $Culture：把浏览器全部关掉再打开才生效" }
 
 # ===== 桌面应用配置里的写死时区 =====
 $cfgCandidates = @(

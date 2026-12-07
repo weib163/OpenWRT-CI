@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.23"
+M.VERSION = "1.4.24"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -610,6 +610,10 @@ M.PROXY_DOMAINS = {
 	"telegram.org", "telegram.me", "t.me", "telegra.ph", "telesco.pe", "tdesktop.com", "cdn-telegram.org",
 	"telegram-cdn.org", "graph.org", "comments.app", "fragment.com", "tg.dev",
 }
+-- 谷歌登录页、验证码用的文件，和查出口 IP 的网站：也在国内名单里（会用家里宽带的中国 IP 去取）。
+-- 海外开通时走 VPN；没开通时不动（照国内名单直连），免得到期后安卓、Chrome 的联网检测（www.gstatic.com）不通。
+-- 谷歌字体、统计、广告、更新、connectivitycheck.gstatic.com 不在里面：很多国内网站也用，照常直连。
+M.VPN_ONLY_DOMAINS = { "www.gstatic.com", "ssl.gstatic.com", "recaptcha.net", "ipinfo.io", "ip.sb" }
 -- Telegram 的软件不查域名、直接连它自己的服务器 IP，所以这些 IP 段也一定走 VPN（Telegram 公布的段）
 M.PROXY_IPS = {
 	"91.105.192.0/23", "91.108.4.0/22", "91.108.8.0/21", "91.108.16.0/21", "91.108.56.0/22",
@@ -745,6 +749,7 @@ function M.proxy_config(cfg, rules)
 	local proxy_ips = array()
 	for _, d in ipairs(M.PROXY_IPS) do proxy_ips[#proxy_ips + 1] = d end
 	if mode == "vpn" then
+		for _, d in ipairs(M.VPN_ONLY_DOMAINS) do proxy_domains[#proxy_domains + 1] = d end
 		route_rules[#route_rules + 1] = { domain_suffix = proxy_domains, action = "route", outbound = "vpn" }
 		route_rules[#route_rules + 1] = { ip_cidr = proxy_ips, action = "route", outbound = "vpn" }
 		dns_rules[#dns_rules + 1] = { domain_suffix = proxy_domains, action = "route", server = "remote" }

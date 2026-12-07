@@ -490,7 +490,7 @@ var CHECKS = [
   if (!SHARED.country) return { st: "unknown", val: val + "；没读到出口国家" };
   if (!region) return { st: "ok", val: val + "；区域格式没写地区，不矛盾" };
   if (region === SHARED.country) return { st: "ok", val: val + "；出口在" + countryName(SHARED.country) };
-  return { st: "fail", val: val + "；出口在" + countryName(SHARED.country), hint: "把这台设备的区域格式改成出口国家的" };
+  return { st: "fail", val: val + "；出口在" + countryName(SHARED.country), hint: "这一项读的是浏览器的显示语言：把浏览器语言改成出口国家的（Chrome：设置 → 语言 → 英语（美国）设为显示语言），改完把浏览器全关掉再开" };
 } },
 { id: "clock", sec: "sec-region", name: "时钟偏差", run: function() {
   var v = clockVerdict(SHARED.serverDate == null ? null : Date.now() - SHARED.serverDate);

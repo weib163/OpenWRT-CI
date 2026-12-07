@@ -218,6 +218,29 @@ class ProxyTests(unittest.TestCase):
         self.assertIn("chmod 600 /etc/fleet/proxy.json", self.h.commands)
         self.assertTrue(any(c.startswith("sing-box check -c /etc/fleet/proxy.json.new") for c in self.h.commands))
 
+    def test_google_login_files_and_ip_check_sites_use_vpn(self):
+        """1.4.24：谷歌登录页、验证码用的文件（www.gstatic.com、ssl.gstatic.com、recaptcha.net）和查出口 IP 的网站
+        （ipinfo.io、ip.sb）在国内名单里，以前用家里宽带的中国 IP 去取。海外开通时走 VPN（DNS 也经 VPN 查），排在国内名单前面；
+        没开通时不动：不拒绝，照国内名单直连，安卓和 Chrome 的联网检测照常。谷歌字体、联网检测不在里面。"""
+        hosts = ["www.gstatic.com", "ssl.gstatic.com", "recaptcha.net", "ipinfo.io", "ip.sb"]
+        self.handle("active")
+        conf = self.h.proxy()
+        rules = conf["route"]["rules"]
+        vpn = [r for r in rules if r.get("outbound") == "vpn" and "domain_suffix" in r][0]
+        dns = [r for r in conf["dns"]["rules"] if r.get("server") == "remote"][0]
+        for d in hosts:
+            self.assertIn(d, vpn["domain_suffix"])
+            self.assertIn(d, dns["domain_suffix"])
+        for d in ("gstatic.com", "fonts.gstatic.com", "connectivitycheck.gstatic.com", "fonts.googleapis.com"):
+            self.assertNotIn(d, vpn["domain_suffix"])
+        cn = [i for i, r in enumerate(rules) if r.get("rule_set")]
+        self.assertLess(rules.index(vpn), cn[0])
+        self.handle("expired")
+        conf = self.h.proxy()
+        for r in conf["route"]["rules"] + conf["dns"]["rules"]:
+            for d in hosts:
+                self.assertNotIn(d, r.get("domain_suffix", []))
+
     def test_probe_port_always_uses_vpn(self):
         """本机的检测口（查出口 IP、测海外延迟）一律走 VPN，排在所有直连规则前面。
         以前它也照国内名单分流：诊断里拿 www.gstatic.com 测“海外”，这个域名在国内名单里（谷歌在国内有服务器），
