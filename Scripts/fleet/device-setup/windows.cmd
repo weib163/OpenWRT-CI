@@ -131,8 +131,15 @@ foreach ($pol in @("HKCU:\Software\Policies\Google\Chrome", "HKCU:\Software\Poli
 Write-Host "[好] Chrome/Edge 策略已写（设置页会显示「由组织管理」，属正常）"
 
 # ===== 桌面应用配置里的写死时区 =====
-$cfgPath = Join-Path $env:APPDATA "Claude\claude_desktop_config.json"
-if (Test-Path $cfgPath) {
+$cfgCandidates = @(
+  (Join-Path $env:APPDATA "Claude\claude_desktop_config.json"),
+  (Join-Path $env:LOCALAPPDATA "Claude\claude_desktop_config.json")
+)
+$cfgCandidates += @(Get-ChildItem (Join-Path $env:LOCALAPPDATA "Packages\Claude_*\LocalCache\Roaming\Claude\claude_desktop_config.json") -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+$cfgFound = $false
+foreach ($cfgPath in $cfgCandidates) {
+  if (-not (Test-Path $cfgPath)) { continue }
+  $cfgFound = $true
   $cfg = Get-Content -Raw $cfgPath
   $tzPattern = "(Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific)/[A-Za-z_]+(/[A-Za-z_]+)?"
   $found = [regex]::Matches($cfg, $tzPattern) | ForEach-Object { $_.Value } | Sort-Object -Unique
@@ -146,6 +153,7 @@ if (Test-Path $cfgPath) {
     Write-Host "[跳过] 桌面应用配置里没有与出口不一致的写死时区"
   }
 }
+if (-not $cfgFound) { Write-Host "[跳过] 没找到桌面应用配置文件（没装或装在别处）" }
 
 # ===== 只报告、不自动改的 =====
 $vpn = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match "^(clash|v2ray|xray|sing-box|wireguard|openvpn|tailscale|warp)" } | Select-Object -ExpandProperty ProcessName -Unique

@@ -119,8 +119,10 @@ echo "[好] Chrome 策略已写（设置页会显示「由组织管理」，属�
 echo "      重启 Chrome 后打开 chrome://policy 看这三条是否列出；Chrome 的网页语言要在 chrome://settings/languages 把 English (United States) 拖到第一"
 
 # ===== 桌面应用配置里的写死时区 =====
-CFG="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
-if [ -f "$CFG" ]; then
+CFG_FOUND=0
+for CFG in "$HOME/Library/Application Support/Claude/claude_desktop_config.json" "$HOME/Library/Containers/com.anthropic.claude/Data/Library/Application Support/Claude/claude_desktop_config.json"; do
+  [ -f "$CFG" ] || continue
+  CFG_FOUND=1
   WRONG="$(grep -oE '(Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific)/[A-Za-z_]+(/[A-Za-z_]+)?' "$CFG" | sort -u | grep -v "^$IANA_TZ$" || true)"
   if [ -n "$WRONG" ]; then
     cp "$CFG" "$CFG.bak"
@@ -131,7 +133,8 @@ if [ -f "$CFG" ]; then
   else
     echo "[跳过] 桌面应用配置里没有与出口不一致的写死时区"
   fi
-fi
+done
+[ "$CFG_FOUND" = "0" ] && echo "[跳过] 没找到桌面应用配置文件（没装或装在别处）"
 
 # ===== 只报告、不自动改的 =====
 VPN="$(pgrep -fl 'clash|v2ray|xray|sing-box|wireguard|openvpn|tailscale|warp' 2>/dev/null | head -3)"
