@@ -121,12 +121,15 @@ echo "      重启 Chrome 后打开 chrome://policy 看这三条是否列出；C
 # ===== 桌面应用配置里的写死时区 =====
 CFG="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
 if [ -f "$CFG" ]; then
-  if grep -qE 'Asia/(Shanghai|Chongqing|Harbin)' "$CFG"; then
+  WRONG="$(grep -oE '(Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific)/[A-Za-z_]+(/[A-Za-z_]+)?' "$CFG" | sort -u | grep -v "^$IANA_TZ$" || true)"
+  if [ -n "$WRONG" ]; then
     cp "$CFG" "$CFG.bak"
-    sed -i '' -E "s|Asia/(Shanghai|Chongqing|Harbin)|$IANA_TZ|g" "$CFG"
-    echo "[好] 桌面应用配置里写死的中国时区已改成 $IANA_TZ（原文件备份为 .bak，重启该应用后生效）"
+    for z in $WRONG; do
+      perl -pi -e "s|\Q$z\E|$IANA_TZ|g" "$CFG"
+    done
+    echo "[好] 桌面应用配置里写死的时区（$(echo $WRONG | tr '\n' ' ')）已改成 $IANA_TZ（原文件备份为 .bak，重启该应用后生效）"
   else
-    echo "[跳过] 桌面应用配置里没有写死的中国时区"
+    echo "[跳过] 桌面应用配置里没有与出口不一致的写死时区"
   fi
 fi
 

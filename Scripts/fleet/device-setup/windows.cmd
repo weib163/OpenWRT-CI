@@ -134,13 +134,16 @@ Write-Host "[好] Chrome/Edge 策略已写（设置页会显示「由组织管�
 $cfgPath = Join-Path $env:APPDATA "Claude\claude_desktop_config.json"
 if (Test-Path $cfgPath) {
   $cfg = Get-Content -Raw $cfgPath
-  if ($cfg -match "Asia/Shanghai|Asia/Chongqing|Asia/Harbin") {
+  $tzPattern = "(Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific)/[A-Za-z_]+(/[A-Za-z_]+)?"
+  $found = [regex]::Matches($cfg, $tzPattern) | ForEach-Object { $_.Value } | Sort-Object -Unique
+  $wrong = @($found | Where-Object { $_ -ne $IanaTz })
+  if ($wrong.Count -gt 0) {
     Copy-Item $cfgPath "$cfgPath.bak" -Force
-    $cfg = $cfg -replace "Asia/Shanghai|Asia/Chongqing|Asia/Harbin", $IanaTz
+    foreach ($z in $wrong) { $cfg = $cfg.Replace($z, $IanaTz) }
     Set-Content -Encoding UTF8 $cfgPath $cfg
-    Write-Host "[好] 桌面应用配置里写死的中国时区已改成 $IanaTz（原文件备份为 .bak，重启该应用后生效）"
+    Write-Host "[好] 桌面应用配置里写死的时区（$($wrong -join ', ')）已改成 $IanaTz（原文件备份为 .bak，重启该应用后生效）"
   } else {
-    Write-Host "[跳过] 桌面应用配置里没有写死的中国时区"
+    Write-Host "[跳过] 桌面应用配置里没有与出口不一致的写死时区"
   }
 }
 
