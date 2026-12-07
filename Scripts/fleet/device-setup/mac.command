@@ -118,6 +118,18 @@ defaults write com.google.Chrome DnsOverHttpsMode -string "off"
 echo "[好] Chrome 策略已写（设置页会显示「由组织管理」，属正常；重启 Chrome 后生效）"
 echo "      重启 Chrome 后打开 chrome://policy 看这三条是否列出；Chrome 的网页语言要在 chrome://settings/languages 把 English (United States) 拖到第一"
 
+# ===== 桌面应用配置里的写死时区 =====
+CFG="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
+if [ -f "$CFG" ]; then
+  if grep -qE 'Asia/(Shanghai|Chongqing|Harbin)' "$CFG"; then
+    cp "$CFG" "$CFG.bak"
+    sed -i '' -E "s|Asia/(Shanghai|Chongqing|Harbin)|$IANA_TZ|g" "$CFG"
+    echo "[好] 桌面应用配置里写死的中国时区已改成 $IANA_TZ（原文件备份为 .bak，重启该应用后生效）"
+  else
+    echo "[跳过] 桌面应用配置里没有写死的中国时区"
+  fi
+fi
+
 # ===== 只报告、不自动改的 =====
 VPN="$(pgrep -fl 'clash|v2ray|xray|sing-box|wireguard|openvpn|tailscale|warp' 2>/dev/null | head -3)"
 [ -n "$VPN" ] && echo "[提醒] 这台电脑上还有代理/VPN 软件在跑，请自己关掉，脚本不会杀进程。"
