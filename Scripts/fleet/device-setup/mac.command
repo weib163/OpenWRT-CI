@@ -120,7 +120,7 @@ echo "      重启 Chrome 后打开 chrome://policy 看这三条是否列出；C
 
 # ===== 桌面应用配置里的写死时区 =====
 CFG_FOUND=0
-for CFG in "$HOME/Library/Application Support/Claude/claude_desktop_config.json" "$HOME/Library/Containers/com.anthropic.claude/Data/Library/Application Support/Claude/claude_desktop_config.json"; do
+for CFG in "$HOME/Library/Application Support/Claude/claude_desktop_config.json" "$HOME/Library/Containers/com.anthropic.claude/Data/Library/Application Support/Claude/claude_desktop_config.json" "$HOME/.claude.json"; do
   [ -f "$CFG" ] || continue
   CFG_FOUND=1
   WRONG="$(grep -oE '(Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific)/[A-Za-z_]+(/[A-Za-z_]+)?' "$CFG" | sort -u | grep -v "^$IANA_TZ$" || true)"
