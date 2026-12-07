@@ -130,7 +130,17 @@ foreach ($pol in @("HKCU:\Software\Policies\Google\Chrome", "HKCU:\Software\Poli
   if (Want "locale") { Set-ItemProperty $pol -Name ApplicationLocaleValue -Value $Culture }
 }
 Write-Host "[好] Chrome/Edge 策略已写（设置页会显示「由组织管理」，属正常）"
-if (Want "locale") { Write-Host "[好] Chrome/Edge 显示语言已设为 $Culture：把浏览器全部关掉再打开才生效" }
+if (Want "locale") {
+  Write-Host "[好] Chrome/Edge 显示语言已设为 $Culture：浏览器要彻底退出再打开才生效（只关窗口不行，它还在后台跑）"
+  $running = @(Get-Process -Name chrome, msedge -ErrorAction SilentlyContinue)
+  if ($running.Count -gt 0) {
+    $close = Read-Host "Chrome/Edge 还在运行。输入 Y 现在帮你彻底关掉（下次打开可以恢复标签页），直接回车跳过"
+    if ($close -eq "Y" -or $close -eq "y") {
+      $running | Stop-Process -Force -ErrorAction SilentlyContinue
+      Write-Host "[好] 浏览器已关掉，重新打开后再去检测页点「重新检测」"
+    } else { Write-Host "[提醒] 没关浏览器：请自己在右下角托盘里右键浏览器图标选「退出」，再重新打开" }
+  }
+}
 
 # ===== 桌面应用配置里的写死时区 =====
 $cfgCandidates = @(
