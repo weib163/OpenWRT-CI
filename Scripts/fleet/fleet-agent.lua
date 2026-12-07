@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.22"
+M.VERSION = "1.4.23"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -82,7 +82,7 @@ M.OUTAGE_LOG = "/etc/fleet/outages.json"
 M.OUTAGE_MIN_SECS = 120 -- 不到 2 分钟的抖动不记
 M.OUTAGE_KEEP = 20
 M.NET_FILE = "/tmp/fleet/net.json" -- 每分钟查的宽带情况：通不通、国内延迟
-M.QUALITY_FILE = "/tmp/fleet/quality.json" -- 上次同步时经整条链路测到的海外延迟
+M.QUALITY_FILE = "/tmp/fleet/quality.json" -- 上次同步时经整条链路测到的海外延迟（ms：新开网页共多久；rt：往返一次）
 M.TS_RESTART_STAMP = "/tmp/fleet/ts-restart"
 -- 底部指示灯（红、绿、蓝三颗，只能开关）：{红, 绿, 蓝, 闪烁时亮和灭各多少毫秒}
 M.LED_DIR = "/sys/class/leds"
@@ -586,7 +586,7 @@ end
 M.PROXY_FILE = "/etc/fleet/proxy.json"
 M.RULE_DIR = "/usr/share/fleet"
 M.DNS_PORT = 1053 -- dnsmasq 把查询转给它
-M.PROBE_PORT = 7891 -- 只在本机监听：本脚本经整条链路查出口 IP
+M.PROBE_PORT = 7891 -- 只在本机监听：本脚本经整条链路查出口 IP、测海外延迟（从这个口进来的一律走 VPN，不看国内名单）
 M.LOCAL_DNS = { "223.5.5.5", "119.29.29.29" }
 M.REMOTE_DNS = "1.1.1.1"
 M.TUN_NAME = "fleet-tun"
@@ -707,6 +707,12 @@ function M.proxy_config(cfg, rules)
 	route_rules[#route_rules + 1] = { protocol = array({ "dns" }), action = "hijack-dns" }
 	-- 双保险：IPv6 一律拒绝（固件本来就只用 IPv4）
 	route_rules[#route_rules + 1] = { ip_cidr = array({ "::/0" }), action = "reject" }
+	-- 本机的检测口（probe-in）一律走 VPN，放在所有直连规则前面。
+	-- 以前它也照国内名单分流：诊断里拿 www.gstatic.com 测“海外”，可这个域名在国内名单里（谷歌在国内有服务器），
+	-- 实际走的是家里宽带直连，测出来一百多毫秒，和管理页上经整条线路测的一秒左右对不上。
+	if mode == "vpn" then
+		route_rules[#route_rules + 1] = { inbound = array({ "probe-in" }), action = "route", outbound = "vpn" }
+	end
 	route_rules[#route_rules + 1] = { ip_cidr = array(M.PRIVATE), action = "route", outbound = "direct" }
 	if #ips > 0 then route_rules[#route_rules + 1] = { ip_cidr = ips, action = "route", outbound = "direct" } end
 	if #domains > 0 then
@@ -1908,14 +1914,30 @@ function M.sync_support(base, sup)
 	return true
 end
 
--- 经整条链路查出口 IP（Cloudflare 的 trace 页面）；查不到返回 nil
+-- curl 报的几个时间点（秒）换成两个毫秒数：
+--   open = 从头到拿回内容一共多久（新开一个连接：连接、两次握手、一问一答，四五个来回）；
+--   rt   = 握手做完以后，发出请求到收到回答的第一个字节：正好一个来回，就是平常说的“延迟”。
+-- 传进来的是 %{time_total}、%{time_pretransfer}、%{time_starttransfer}；后两个没有就只给 open
+function M.curl_times(total, pre, start)
+	total, pre, start = tonumber(total), tonumber(pre), tonumber(start)
+	local function ms(v) return math.floor(v * 1000 + 0.5) end
+	local open = total and total > 0 and ms(total) or nil
+	local rt = (pre and start and pre > 0 and start >= pre) and math.max(1, ms(start - pre)) or nil
+	return open, rt
+end
+M.CURL_TIMES = "%{time_total} %{time_pretransfer} %{time_starttransfer}"
+
+-- 经整条链路查出口 IP（Cloudflare 的 trace 页面）；查不到返回 nil。
+-- 另外两个返回值是这一趟的海外延迟：新开一个网页共多少毫秒、其中往返一次多少毫秒（见 M.curl_times）
 function M.probe()
-	local out = M.env.exec("curl -s -m 20 -w '\\nfleet_secs=%{time_total}\\n' -x socks5h://127.0.0.1:" .. M.PROBE_PORT
-		.. " https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null")
+	local out = M.env.exec("curl -s -m 20 -w '\\nfleet_secs=" .. M.CURL_TIMES .. "\\n' -x socks5h://127.0.0.1:"
+		.. M.PROBE_PORT .. " https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null")
 	local ip = ("\n" .. out):match("\nip=([%d%.]+)")
-	-- 第二个返回值：这一趟用了多少毫秒（海外延迟，含连接和握手）
-	local secs = tonumber(out:match("fleet_secs=([%d%.]+)"))
-	if ip and M.is_ipv4(ip) then return ip, secs and math.floor(secs * 1000 + 0.5) or nil end
+	local total, pre, start = out:match("fleet_secs=([%d%.]+) ?([%d%.]*) ?([%d%.]*)")
+	if ip and M.is_ipv4(ip) then
+		local open, rt = M.curl_times(total, pre, start)
+		return ip, open, rt
+	end
 	return nil
 end
 
@@ -2388,6 +2410,8 @@ function M.extra_query(c, now)
 	local quality = M.read_json(M.QUALITY_FILE)
 	if quality and tonumber(quality.ms) and now - (tonumber(quality.at) or 0) < 1800 then
 		q = q .. "&lat=" .. math.floor(quality.ms)
+		-- 1.4.23：往返一次的延迟单独报（lat 是新开一个网页共多久，四五个来回，不是“延迟”）
+		if tonumber(quality.rt) then q = q .. "&rt=" .. math.floor(quality.rt) end
 	end
 	-- 刷机或恢复出厂后第一次上线
 	local u = M.read_json(M.UPGRADE_FILE)
@@ -2678,7 +2702,7 @@ function M.diagnose()
 			tostring(c:get("fleet", "main", "wifi_rebrand")), tostring(low or "（没有）")) .. table.concat(wtxt, "\n"))
 	end
 	add("DNS", sh("nslookup www.baidu.com 127.0.0.1", 6) .. "\n" .. sh("nslookup www.google.com 127.0.0.1", 6))
-	add("国内", sh("ping -c 3 -W 2 223.5.5.5", 3) .. "\n百度："
+	add("国内", sh("ping -c 3 -W 2 223.5.5.5", 3) .. "\n百度（家里宽带直连，新开一个网页）："
 		.. sh("curl -s -o /dev/null -m 10 -w '%{http_code} %{time_total}s' https://www.baidu.com", 1))
 	local ts = M.env.exec("tailscale status --json 2>/dev/null")
 	local tok, t = pcall(json().parse, ts)
@@ -2697,12 +2721,26 @@ function M.diagnose()
 		end
 	end
 	add("管理通道", ttxt)
-	add("代理", string.format("状态 %s，链路 %s；sing-box %s，防火墙规则 %s\n经 VPN 的出口：%s\ngstatic：%s",
+	-- 海外延迟：和每次同步报给管理页的是同一种测法（M.probe），所以两边的数对得上。
+	-- 往返一次 = 平常说的延迟；新开网页 = 从拨号到拿回一个小网页（连接、两次握手、一问一答，四五个来回）
+	local function ms_text(v) return v and (v .. " ms") or "没测出来" end
+	local pip, popen, prt = M.probe()
+	local lat_txt = pip
+		and string.format("海外延迟（经整条线路，和管理页同一种测法）：往返一次 %s；新开一个海外网页共 %s", ms_text(prt), ms_text(popen))
+		or "海外延迟：测不了（经 VPN 连不出去）"
+	-- 再经 VPN 开一次谷歌的检测地址（1.4.23 起本机的检测口一律走 VPN；以前这一项其实走的国内直连，数字偏小）
+	local g = M.env.exec("curl -s -o /dev/null -m 15 -x socks5h://127.0.0.1:" .. M.PROBE_PORT
+		.. " -w '%{http_code} " .. M.CURL_TIMES .. "' https://www.gstatic.com/generate_204 2>/dev/null")
+	local gcode, gtotal, gpre, gstart = g:match("^%s*(%d%d%d) ([%d%.]+) ([%d%.]+) ([%d%.]+)")
+	local gtxt = "没连上"
+	if gcode and gcode ~= "000" then
+		local gopen, grt = M.curl_times(gtotal, gpre, gstart)
+		gtxt = string.format("%s，往返一次 %s；共 %s", gcode, ms_text(grt), ms_text(gopen))
+	end
+	add("代理", string.format("状态 %s，链路 %s；sing-box %s，防火墙规则 %s\n经 VPN 的出口：%s\n%s\n经 VPN 开谷歌（gstatic）：%s",
 		tostring(state.status or "-"), tostring(state.chain or "-"), running("sing-box") and "在运行" or "没运行",
 		M.env.exec("nft list table inet sing-box >/dev/null 2>&1 && echo ok"):match("ok") and "在" or "没了",
-		M.probe() or "查不到",
-		sh("curl -s -o /dev/null -m 15 -x socks5h://127.0.0.1:" .. M.PROBE_PORT
-			.. " -w '%{http_code} %{time_total}s' https://www.gstatic.com/generate_204", 1)))
+		pip or "查不到", lat_txt, gtxt))
 	add("最近日志：fleet-agent", sh("logread -e fleet-agent", 40))
 	add("最近日志：sing-box", sh("logread -e sing-box", 40))
 	add("内核", sh("dmesg", 20))
@@ -2822,16 +2860,16 @@ function M.run(opts)
 	if res.dns then M.env.restart_dnsmasq() end
 
 	-- 正常时经整条链路（VPN → 服务器 → 住宅 IP）查一次出口 IP：查不到就报 chain_down（管理页告警，屏幕显示 PROXY ERR）
-	local chain, egress, lat = nil, nil, nil
+	local chain, egress, lat, rt = nil, nil, nil, nil
 	if res.mode == "vpn" then
 		M.env.sleep(res.proxy and 5 or 0)
-		egress, lat = M.probe()
+		egress, lat, rt = M.probe()
 		if not egress then
 			M.env.sleep(10)
-			egress, lat = M.probe()
+			egress, lat, rt = M.probe()
 		end
-		-- 海外延迟：记在内存盘里，下次同步报（不写闪存）
-		if lat then M.write_json(M.QUALITY_FILE, { ms = lat, at = M.env.now() }) end
+		-- 海外延迟：记在内存盘里，下次同步报（不写闪存）。ms 是新开一个网页共多久，rt 是往返一次
+		if lat then M.write_json(M.QUALITY_FILE, { ms = lat, rt = rt, at = M.env.now() }) end
 		chain = egress and "ok" or "down"
 		if not egress then
 			M.env.log("经 VPN 连不出去：海外网站现在打不开（国内正常）")

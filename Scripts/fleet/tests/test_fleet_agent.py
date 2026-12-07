@@ -218,6 +218,25 @@ class ProxyTests(unittest.TestCase):
         self.assertIn("chmod 600 /etc/fleet/proxy.json", self.h.commands)
         self.assertTrue(any(c.startswith("sing-box check -c /etc/fleet/proxy.json.new") for c in self.h.commands))
 
+    def test_probe_port_always_uses_vpn(self):
+        """本机的检测口（查出口 IP、测海外延迟）一律走 VPN，排在所有直连规则前面。
+        以前它也照国内名单分流：诊断里拿 www.gstatic.com 测“海外”，这个域名在国内名单里（谷歌在国内有服务器），
+        实际走的是家里宽带直连，一百多毫秒；管理页上经整条线路测的是一秒左右，两个数对不上。"""
+        want = {"inbound": ["probe-in"], "action": "route", "outbound": "vpn"}
+        for name in ("active", "active_global", "active_no_udp", "active_plain"):
+            self.handle(name)
+            rules = self.h.proxy()["route"]["rules"]
+            self.assertIn(want, rules, name)
+            at = rules.index(want)
+            direct = [i for i, r in enumerate(rules) if r.get("outbound") == "direct"]
+            self.assertTrue(direct and at < min(direct), name)       # 在国内名单、直连名单、更新直连这些前面
+            self.assertLess(rules.index({"ip_cidr": ["::/0"], "action": "reject"}), at)  # IPv6 还是先拒绝
+        # 海外没开通（到期）：没有检测口，也没有这条规则（没有 vpn 这个出口，写了配置会不合法）
+        self.handle("expired")
+        conf = self.h.proxy()
+        self.assertNotIn(want, conf["route"]["rules"])
+        self.assertFalse([i for i in conf["inbounds"] if i["tag"] == "probe-in"])
+
     def test_udp_switch(self):
         self.handle("active")
         self.assertNotIn({"network": ["udp"], "action": "reject"}, self.h.proxy()["route"]["rules"])

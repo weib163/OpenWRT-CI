@@ -437,6 +437,49 @@ class ActionTests(Base):
         self.health()
         self.assertIn("&ack=11:ok", self.pings[-1])
 
+    def first(self, answers):
+        """这几条命令的假回答排到最前面（命令按顺序对上第一条就用）。"""
+        rest = {k: v for k, v in self.h.exec_map.items() if k not in answers}
+        self.h.exec_map = dict(list(answers.items()) + list(rest.items()))
+
+    def test_diagnose_reports_overseas_latency_the_same_way_as_the_admin_page(self):
+        """诊断里的海外延迟和每次同步报给管理页的是同一种测法（经整条线路开 Cloudflare 的检测页），两边对得上；
+        谷歌那一项也从检测口走 VPN，写明往返一次和一共多久。"""
+        uploads = []
+
+        def upload(cmd):
+            uploads.append(self.h.files[re.search(r"--data-binary @(\S+)", cmd).group(1)])
+            return '{"ok": true}'
+
+        def probe(cmd):
+            if "generate_204" in cmd:
+                self.assertIn("-x socks5h://127.0.0.1:7891", cmd)
+                return "204 0.953100 0.731000 0.951900"
+            return "fl=1\nip=203.0.113.50\nts=1\n\nfleet_secs=1.131400 0.893211 1.129803\n"
+        self.first({"curl -s -m 30 -H 'Content-Type: text/plain' --data-binary": upload, "socks5h://127.0.0.1:7891": probe})
+        self.act(21, "diagnose")
+        self.health()
+        text = uploads[0]
+        self.assertIn("经 VPN 的出口：203.0.113.50", text)
+        self.assertIn("海外延迟（经整条线路，和管理页同一种测法）：往返一次 237 ms；新开一个海外网页共 1131 ms", text)
+        self.assertIn("经 VPN 开谷歌（gstatic）：204，往返一次 221 ms；共 953 ms", text)
+        self.assertIn("百度（家里宽带直连，新开一个网页）：", text)
+
+    def test_diagnose_when_overseas_is_down(self):
+        uploads = []
+
+        def upload(cmd):
+            uploads.append(self.h.files[re.search(r"--data-binary @(\S+)", cmd).group(1)])
+            return '{"ok": true}'
+        self.first({"curl -s -m 30 -H 'Content-Type: text/plain' --data-binary": upload,
+                    "socks5h://127.0.0.1:7891": lambda cmd: "000 0.000000 0.000000 0.000000" if "generate_204" in cmd else ""})
+        self.act(22, "diagnose")
+        self.health()
+        text = uploads[0]
+        self.assertIn("经 VPN 的出口：查不到", text)
+        self.assertIn("海外延迟：测不了（经 VPN 连不出去）", text)
+        self.assertIn("经 VPN 开谷歌（gstatic）：没连上", text)
+
     def test_diagnose_upload_failed(self):
         self.h.exec_map["curl -s -m 30 -H 'Content-Type: text/plain' --data-binary"] = ""
         self.act(12, "diagnose")

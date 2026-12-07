@@ -151,6 +151,28 @@ class ReportTests(Base):
         self.assertNotIn("lat", json.loads(self.h.files["/etc/fleet/state.json"]))  # 不写进闪存
         self.assertEqual(self.sync()["lat"], "437")
 
+    def test_round_trip_is_reported_apart_from_page_open_time(self):
+        """1.4.23：一趟探测里分出两个数。lat = 新开一个海外网页共多久（连接、握手、一问一答，四五个来回）；
+        rt = 握手完以后一问一答的那一个来回（平常说的“延迟”）。"""
+        self.h.exec_map["socks5h://127.0.0.1:7891"] = (
+            "fl=1\nip=203.0.113.50\nts=1\n\nfleet_secs=1.131400 0.893211 1.129803\n")
+        self.sync()
+        cmd = [c for c in self.h.commands if "socks5h://127.0.0.1:7891" in c][-1]
+        self.assertIn("fleet_secs=%{time_total} %{time_pretransfer} %{time_starttransfer}", cmd)
+        self.assertEqual(json.loads(self.h.files["/tmp/fleet/quality.json"]), {"ms": 1131, "rt": 237, "at": self.h.now})
+        q = self.sync()
+        self.assertEqual((q["lat"], q["rt"]), ("1131", "237"))
+
+    def test_curl_times(self):
+        t = self.h.M.curl_times
+        self.assertEqual(tuple(t("1.131400", "0.893211", "1.129803")), (1131, 237))
+        self.assertEqual(tuple(t("0.437212", "", "")), (437, None))           # 老写法只有总时间
+        self.assertEqual(tuple(t("0.5", "0.4", "0.3")), (500, None))          # 时间点对不上：不给往返
+        self.assertEqual(tuple(t("0.5", "0.000000", "0.4")), (500, None))     # 没握上手
+        self.assertEqual(tuple(t("0.2", "0.1999", "0.2")), (200, 1))          # 再小也算 1 毫秒
+        self.assertEqual(tuple(t("", "", "")), (None, None))
+        self.assertEqual(tuple(t("0.000000", "0", "0")), (None, None))
+
     def test_first_sync_after_flash_or_reset_is_reported_once(self):
         self.h.files["/etc/fleet/upgrade.json"] = json.dumps({"build": "26.11.20-10.00.00", "fresh": True})
         self.assertEqual(self.sync()["fb"], "1")

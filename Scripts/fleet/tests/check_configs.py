@@ -4,10 +4,15 @@
 不给名单目录就从 SagerNet 下载 geosite-cn.srs / geoip-cn.srs（和固件编译时一样）。
 每种情况（正常、关 UDP、全部走 VPN、没分配住宅 IP、到期、停用、第一次开机）都生成一份配置，
 逐个执行 sing-box check，有一份不通过就失败。
+
+最后按“正常”那份配置和真的国内名单，算一遍家里设备访问一批常用域名各走哪边（直连还是 VPN），打印出来；
+登录、搜索、AI 这些一定要走 VPN 的，和百度这些一定要直连的，走错了就失败
+（国内名单是别人维护的，每次编译固件现下载：里面混进不该直连的域名，要在出固件之前知道）。
 """
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -22,6 +27,83 @@ RULES = {
 }
 CASES = ("active", "active_no_udp", "active_global", "noip", "active_plain", "pending", "expired", "limited",
          "no_nodes", "disabled", "notice")
+# 域名、是什么、要求走哪边（None = 只打印，不判对错）
+WATCH = (
+    ("www.baidu.com", "百度", "direct"),
+    ("www.qq.com", "腾讯", "direct"),
+    ("www.taobao.com", "淘宝", "direct"),
+    ("www.google.com", "谷歌搜索", "vpn"),
+    ("accounts.google.com", "谷歌登录", "vpn"),
+    ("mail.google.com", "Gmail", "vpn"),
+    ("www.youtube.com", "YouTube", "vpn"),
+    ("chatgpt.com", "ChatGPT", "vpn"),
+    ("claude.ai", "Claude", "vpn"),
+    ("www.facebook.com", "Facebook", "vpn"),
+    ("www.tiktok.com", "TikTok", "vpn"),
+    ("www.amazon.com", "亚马逊", "vpn"),
+    ("www.cloudflare.com", "路由器测海外延迟用的地址", "vpn"),
+    ("appleid.apple.com", "苹果登录", "vpn"),
+    ("login.live.com", "微软登录", "vpn"),
+    ("swcdn.apple.com", "苹果系统更新（大文件，直连省流量）", "direct"),
+    # 谷歌在国内有服务器的那些域名：国内名单把它们算“国内”。只打印，看清楚现在走哪边
+    ("www.gstatic.com", "谷歌静态文件（登录页、验证码用）", None),
+    ("ssl.gstatic.com", "谷歌静态文件", None),
+    ("fonts.gstatic.com", "谷歌字体", None),
+    ("fonts.googleapis.com", "谷歌字体", None),
+    ("www.google-analytics.com", "谷歌统计", None),
+    ("google-analytics.com", "谷歌统计", None),
+    ("www.googletagmanager.com", "谷歌代码管理", None),
+    ("www.recaptcha.net", "谷歌验证码（备用域名）", None),
+    ("googleads.g.doubleclick.net", "谷歌广告", None),
+    ("doubleclick.net", "谷歌广告", None),
+    ("www.googleadservices.com", "谷歌广告", None),
+    ("connectivitycheck.gstatic.com", "安卓联网检测", None),
+    ("dl.google.com", "谷歌下载（Chrome、安卓更新）", None),
+    ("update.googleapis.com", "Chrome 更新检查", None),
+    ("clientservices.googleapis.com", "Chrome 后台服务", None),
+    ("safebrowsing.googleapis.com", "Chrome 安全浏览", None),
+)
+ROUTE_NAME = {"direct": "直连", "vpn": "走 VPN", "reject": "拒绝"}
+
+
+def in_rule_set(sing_box, path, host):
+    """host 在不在这份名单里（用 sing-box 自己来对）。"""
+    res = subprocess.run([sing_box, "rule-set", "match", "-f", "binary", path, host], capture_output=True, text=True)
+    if res.returncode != 0:
+        raise SystemExit("sing-box rule-set match 跑不了：" + (res.stdout + res.stderr).strip()[:300])
+    return "match" in (res.stdout + res.stderr)
+
+
+def route_of(conf, host, sing_box, rule_dir):
+    """家里设备访问 host（TCP、认出了域名）按这份配置走哪边：direct / vpn / reject。只看认域名的规则，和 sing-box 一样从上往下。"""
+    def suffix(names):
+        return any(host == n or host.endswith("." + n) for n in names)
+    for r in conf["route"]["rules"]:
+        if "inbound" in r or "protocol" in r or "network" in r or "ip_cidr" in r or r.get("action") == "sniff":
+            continue  # 不是家里设备的口、不是按域名分的
+        hit = False
+        if "domain_suffix" in r or "domain_regex" in r:
+            hit = suffix(r.get("domain_suffix") or []) or any(re.search(x, host) for x in r.get("domain_regex") or [])
+        elif "rule_set" in r:
+            hit = "geosite-cn" in r["rule_set"] and in_rule_set(sing_box, os.path.join(rule_dir, "geosite-cn.srs"), host)
+        else:
+            raise SystemExit("不认识的规则写法（check_configs.py 要跟着改）：%s" % json.dumps(r, ensure_ascii=False)[:200])
+        if hit:
+            return "reject" if r["action"] == "reject" else r["outbound"]
+    return conf["route"]["final"]
+
+
+def check_routes(conf, sing_box, rule_dir):
+    wrong = []
+    print("\n家里设备访问这些域名走哪边（“正常”那份配置 + 现在的国内名单）：")
+    for host, what, want in WATCH:
+        got = route_of(conf, host, sing_box, rule_dir)
+        bad = want is not None and got != want
+        print("  %-32s %-6s %s%s" % (host, ROUTE_NAME.get(got, got), what, "  ← 应该" + ROUTE_NAME[want] if bad else ""))
+        if bad:
+            wrong.append(host)
+    if wrong:
+        raise SystemExit("这些域名走错了边：" + "、".join(wrong))
 
 
 def main():
@@ -61,6 +143,7 @@ def main():
     if failed:
         raise SystemExit("sing-box 不认这些配置：" + "、".join(failed))
     print("全部通过（%d 份）" % len(configs))
+    check_routes(json.loads(configs["active"]), sing_box, rule_dir)
 
 
 if __name__ == "__main__":
