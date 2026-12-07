@@ -364,6 +364,10 @@ EOF
 mkdir -p "$FILES_DIR/www/fleet-setup/cgi-bin" "$FILES_DIR/www/fleet-setup/pay"
 install -m 644 "$SRC/setup-page.html" "$FILES_DIR/www/fleet-setup/page.html"
 install -m 644 "$SRC/portal.html" "$FILES_DIR/www/fleet-setup/portal.html"
+# 一键设置脚本模板（检测页下载时按出口时区填参数，见 fleet-setup.lua 的 device-setup）
+mkdir -p "$FILES_DIR/usr/share/fleet/device-setup"
+install -m 644 "$SRC/device-setup/windows.cmd" "$FILES_DIR/usr/share/fleet/device-setup/windows.cmd"
+install -m 644 "$SRC/device-setup/mac.command" "$FILES_DIR/usr/share/fleet/device-setup/mac.command"
 # 首页只是个跳板，内容永远不变（被浏览器缓存也没关系）：读一下 page-rev.txt（带时间戳不走缓存），
 # 跳到 page.html?r=记号。每次编译记号都不一样，浏览器就不会拿着缓存里的老设置页给客户看
 cat > "$FILES_DIR/www/fleet-setup/index.html" <<'EOF'

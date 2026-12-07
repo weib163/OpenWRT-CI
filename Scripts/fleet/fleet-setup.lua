@@ -342,6 +342,49 @@ function M.lan_ip(c)
 	return type(ip) == "string" and ip:match("^([%d%.]+)") or nil
 end
 
+-- ---------------------------------------------------------------- 设备设置脚本下载
+-- 检测页的“一键设置这台电脑 / 下载修复脚本”：按出口时区把静态模板里的参数填好再发。
+-- 参数只接受白名单枚举（系统、时区、语言、模式、修复项），任何别的值一律拒绝，
+-- 填进脚本的永远是映射表里的固定字符串，不拼用户输入，防注入。
+M.DEVICE_SETUP_DIR = "/usr/share/fleet/device-setup"
+local SETUP_OS = { windows = "windows.cmd", mac = "mac.command" }
+local SETUP_ITEMS = { tz = true, lang = true, locale = true, geo = true }
+
+-- query：{ os, tz, lang, mode, items }（都是字符串或 nil）
+-- 成功返回 200, {}, raw（脚本文件）；参数不对返回 400, { error }
+function M.device_setup(query)
+	query = type(query) == "table" and query or {}
+	local file = SETUP_OS[query.os or ""]
+	if not file then return 400, { error = "os" } end
+	-- 时区缺省用路由器当前时区；给了就必须在映射表里
+	local zone = query.tz
+	if zone == nil or zone == "" then zone = agent.portal_status().tz_iana end
+	local profile = agent.tz_profile(zone)
+	if not profile then return 400, { error = "tz" } end
+	if query.lang ~= nil and query.lang ~= "" and query.lang ~= agent.TARGET_LANG then
+		return 400, { error = "lang" }
+	end
+	local mode = query.mode or "preset"
+	if mode ~= "preset" and mode ~= "fix" then return 400, { error = "mode" } end
+	local items = {}
+	if mode == "fix" then
+		for item in (query.items or ""):gmatch("[^,]+") do
+			if not SETUP_ITEMS[item] then return 400, { error = "items" } end
+			items[#items + 1] = item
+		end
+		if #items == 0 then return 400, { error = "items" } end
+	end
+	local tpl = agent.env.read(M.DEVICE_SETUP_DIR .. "/" .. file)
+	if not tpl then return 500, { error = "template" } end
+	local values = {
+		IANA_TZ = zone, WINDOWS_TZ = profile.win, CITY = profile.city,
+		MODE = mode, FIX_ITEMS = table.concat(items, ","),
+	}
+	local body = tpl:gsub("{{([%w_]+)}}", function(k) return values[k] or "" end)
+	local name = query.os == "windows" and "device-setup.cmd" or "device-setup.command"
+	return 200, {}, { content_type = "text/plain", body = body, disposition = 'attachment; filename="' .. name .. '"' }
+end
+
 function M.wan_view()
 	local c = agent.env.cursor()
 	local dns = c:get("network", "wan", "dns")
@@ -520,7 +563,12 @@ function M.handle(req)
 
 	if action == "portal-status" and req.method == "GET" then
 		-- 检测页要的路由器侧状态（不用登录；不含任何密钥）
-		return 200, agent.portal_status()
+		return 200, agent.portal_status(req.remote)
+	end
+
+	if action == "device-setup" and req.method == "GET" then
+		-- 一键设置脚本下载（不用登录，和 portal-status 同级；参数白名单在 M.device_setup 里）
+		return M.device_setup(req.query)
 	end
 
 	if action == "portal-done" then
@@ -683,6 +731,7 @@ function M.respond_raw(code, raw)
 	local body = raw.body or ""
 	local head = string.format("Status: %d %s\r\nCache-Control: no-store\r\n", code, REASONS[code] or "OK")
 	if raw.location then head = head .. "Location: " .. raw.location .. "\r\n" end
+	if raw.disposition then head = head .. "Content-Disposition: " .. raw.disposition .. "\r\n" end
 	if raw.content_type then head = head .. "Content-Type: " .. raw.content_type .. "; charset=utf-8\r\n" end
 	head = head .. string.format("Content-Length: %d\r\n\r\n", #body)
 	M.env.write_stdout(head .. body)
@@ -691,9 +740,15 @@ end
 function M.cgi()
 	local env = M.env.getenv
 	local query = env("QUERY_STRING") or ""
+	-- 参数解析：只收 key=value，值做百分号解码；action 带连字符（portal-status 这类）也要认
+	local params = {}
+	for k, v in query:gmatch("([%w_%-]+)=([^&]*)") do
+		params[k] = v:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
+	end
 	local req = {
 		method = env("REQUEST_METHOD") or "GET",
-		action = query:match("^a=([%w_]+)$") or query:match("[?&]a=([%w_]+)") or "",
+		action = params.a or "",
+		query = params,
 		host = env("HTTP_HOST") or "",
 		origin = env("HTTP_ORIGIN"),
 		content_type = env("CONTENT_TYPE") or "",

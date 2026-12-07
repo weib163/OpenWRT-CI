@@ -3411,11 +3411,35 @@ function M.record_portal(ip, kind, tz, lang)
 	return true
 end
 
--- 给检测弹窗页看的路由器侧状态（不含任何密钥）
-function M.portal_status()
+-- 落地时区 → 设备设置参数（检测页和一键设置脚本共用这一份，别在别处再抄一份）
+-- city 是时区对应的代表城市（只在拿不到出口城市时展示用，不代表出口真在那座城市）
+M.TZ_PROFILES = {
+	["America/Los_Angeles"] = { win = "Pacific Standard Time", city = "洛杉矶" },
+	["America/Denver"] = { win = "Mountain Standard Time", city = "丹佛" },
+	["America/Chicago"] = { win = "Central Standard Time", city = "芝加哥" },
+	["America/New_York"] = { win = "Eastern Standard Time", city = "纽约" },
+	["America/Phoenix"] = { win = "US Mountain Standard Time", city = "凤凰城" },
+	["America/Anchorage"] = { win = "Alaskan Standard Time", city = "安克雷奇" },
+	["Pacific/Honolulu"] = { win = "Hawaiian Standard Time", city = "檀香山" },
+}
+-- 目标语言顺序：英文第一、中文第二（保留中文输入法，不删中文）
+M.TARGET_LANG = "en-US"
+M.TARGET_LANGS = "en-US,zh-CN"
+
+function M.tz_profile(zone)
+	if type(zone) ~= "string" then return nil end
+	return M.TZ_PROFILES[zone]
+end
+
+-- 给检测弹窗页看的路由器侧状态（不含任何密钥）；ip 是打开页面的这台设备
+function M.portal_status(ip)
 	local state = M.read_json(M.STATE_FILE) or {}
 	local last = M.read_json(M.LAST_FILE)
 	local cfg = last and M.validate(last) or nil
+	local zone = type(state.tz_zone) == "string" and state.tz_zone or ""
+	local profile = M.tz_profile(zone)
+	local mac, name
+	if ip then mac, name = M.client_mac_name(ip) end
 	return {
 		egress = (type(state.egress) == "string" and M.is_ipv4(state.egress)) and state.egress or "",
 		chain = type(state.chain) == "string" and state.chain or "",
@@ -3424,8 +3448,17 @@ function M.portal_status()
 		udp = cfg and cfg.udp or nil,
 		ipv6_blocked = true, -- 路由规则先拦全部 IPv6（隧道里的 IPv6 会从机房出口漏出去），固件只用 IPv4
 		domain_block = cfg and cfg.domain_block == true,
-		tz_zone = type(state.tz_zone) == "string" and state.tz_zone or "",
+		tz_zone = zone,
 		tz_label = type(state.tz_label) == "string" and state.tz_label or "",
+		-- 设备设置参数：出口城市（拿不到真城市就用时区代表城市）、IANA 时区、Windows 时区 ID、目标语言
+		exit_city = profile and profile.city or "",
+		tz_iana = zone,
+		tz_windows = profile and profile.win or "",
+		target_lang = M.TARGET_LANG,
+		target_langs = M.TARGET_LANGS,
+		-- 这台设备在路由器眼里是谁（让用户确认弹的是自己这台；随机 Wi-Fi 地址会变，只作辅助）
+		client_mac = mac or "",
+		client_name = name or "",
 		firmware = M.firmware_version(),
 	}
 end

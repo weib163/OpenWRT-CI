@@ -125,6 +125,12 @@ button.primary:hover{background:var(--acc-hover);border-color:var(--acc-hover)}
 #btn-optout,a.btn{flex:1 1 auto;min-height:40px;border-color:transparent;background:transparent;color:var(--fg-2);font-size:13px;padding:0 4px;white-space:nowrap}
 button:disabled{opacity:.5;cursor:default}
 button:focus-visible,a.btn:focus-visible{outline:2px solid var(--acc-text);outline-offset:2px}
+/* ---- 一键设置入口 ---- */
+.preset-card h2::after{display:none}
+.preset-note{font-size:13.5px;color:var(--fg-2);padding:10px 0 4px;line-height:1.6}
+.preset-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 0 12px}
+.preset-hash{font-size:12px;color:var(--muted);word-break:break-all}
+button.fix-btn{min-height:36px;margin-top:8px;font-size:13.5px}
 .done-msg{color:var(--ok);font-weight:600;text-align:center}
 .done-msg:not(:empty){margin-top:8px}
 .err{color:var(--bad)}
@@ -190,6 +196,15 @@ button:focus-visible,a.btn:focus-visible{outline:2px solid var(--acc-text);outli
 <ul class="issues-list" id="warnlist"></ul>
 </div>
 
+<div class="card preset-card" id="preset-card" style="display:none">
+<h2>一键设置这台电脑</h2>
+<div class="preset-note" id="preset-note"></div>
+<div class="preset-row">
+<button id="btn-preset">下载一键设置脚本</button>
+<span class="preset-hash mono" id="preset-hash"></span>
+</div>
+</div>
+
 <div class="grid">
 <div class="card" id="card-exit"><h2>① 出口与一致性</h2><div id="sec-exit"></div></div>
 <div class="card" id="card-region"><h2>② 地区一致性</h2><div id="sec-region"></div></div>
@@ -224,7 +239,8 @@ button:focus-visible,a.btn:focus-visible{outline:2px solid var(--acc-text);outli
 // 每项结果：st 是 ok（通过）/ fail（失败）/ unknown（测不出来）/ warn（提醒，不算失败）/ info（只展示）
 // val 是读到的值，hint 是失败时的改法。
 var R = {}; // 路由器侧状态（portal-status）
-var SHARED = { ips: [], country: "", cf: null, ipinfo: null, stun: null, ipv6: null, doh: null, trace: null, headers: null };
+var SHARED = { ips: [], country: "", cf: null, ipinfo: null, stun: null, ipv6: null, doh: null, trace: null, headers: null,
+  serverDate: null, geoPerm: null, uaData: null, storage: null };
 
 function $(id) { return document.getElementById(id); }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function(c) { return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
@@ -234,7 +250,11 @@ function fetchText(url, ms) {
   var c = new AbortController();
   var t = setTimeout(function() { c.abort(); }, ms);
   return fetch(url, { signal: c.signal, cache: "no-store" })
-    .then(function(r) { if (!r.ok) throw new Error("http " + r.status); return r.text(); })
+    .then(function(r) {
+      var d = r.headers && r.headers.get("date");
+      if (d) { var t = Date.parse(d); if (!isNaN(t)) SHARED.serverDate = t; }
+      if (!r.ok) throw new Error("http " + r.status); return r.text();
+    })
     .finally(function() { clearTimeout(t); });
 }
 function fetchJSON(url, ms) { return fetchText(url, ms).then(function(t) { return JSON.parse(t); }); }
@@ -261,6 +281,54 @@ function countryName(code) {
   var map = { US: "美国", CN: "中国", JP: "日本", KR: "韩国", SG: "新加坡", HK: "香港", TW: "台湾", GB: "英国", DE: "德国", FR: "法国", CA: "加拿大", AU: "澳大利亚" };
   return map[code] || code;
 }
+
+// __PURE_START__
+// 下面几个是纯函数（不碰页面），测试直接抽出来跑
+function parseUA(ua) { // 从 UA 里解析设备类型、系统、浏览器（只展示，不做伪装判断之外的事）
+  ua = ua || "";
+  var os = "未知系统", browser = "未知浏览器", device = "电脑";
+  var m;
+  if (/iPhone|iPad|iPod/.test(ua)) { os = "iOS"; device = /iPad/.test(ua) ? "平板" : "手机"; }
+  else if (/Android/.test(ua)) { os = "Android"; device = /Mobile/.test(ua) ? "手机" : "平板"; }
+  else if (/Windows NT 10/.test(ua)) os = "Windows 10/11";
+  else if (/Windows/.test(ua)) os = "Windows";
+  else if (/Mac OS X|Macintosh/.test(ua)) os = "macOS";
+  else if (/CrOS/.test(ua)) os = "ChromeOS";
+  else if (/Linux/.test(ua)) os = "Linux";
+  if ((m = ua.match(/Edg\/([\d.]+)/))) browser = "Edge " + m[1].split(".")[0];
+  else if ((m = ua.match(/OPR\/([\d.]+)/))) browser = "Opera " + m[1].split(".")[0];
+  else if ((m = ua.match(/Chrome\/([\d.]+)/))) browser = "Chrome " + m[1].split(".")[0];
+  else if ((m = ua.match(/Firefox\/([\d.]+)/))) browser = "Firefox " + m[1].split(".")[0];
+  else if ((m = ua.match(/Version\/([\d.]+).*Safari/))) browser = "Safari " + m[1].split(".")[0];
+  else if (/Safari/.test(ua)) browser = "Safari";
+  return { device: device, os: os, browser: browser };
+}
+function desktopOS(ua) { // 能不能给一键设置脚本：只认 Windows / Mac 电脑，手机平板不给
+  ua = ua || "";
+  if (/iPhone|iPad|iPod|Android/.test(ua)) return "";
+  if (/Windows/.test(ua)) return "windows";
+  if (/Mac OS X|Macintosh/.test(ua)) return "mac";
+  return "";
+}
+function langVerdict(langs, country) { // 语言顺序判定：第一语言地区与出口国家矛盾才失败，中文排第二没问题
+  langs = langs && langs.length ? langs : [];
+  if (!country) return { st: "unknown" };
+  var region = "";
+  var m = (langs[0] || "").match(/[-_]([a-zA-Z]{2})$/);
+  if (m) region = m[1].toUpperCase();
+  if (!region) return { st: "ok" };
+  return { st: region === country ? "ok" : "fail" };
+}
+function clockVerdict(skewMs) { // 时钟偏差：超过 2 分钟提醒开自动校时
+  if (skewMs == null || isNaN(skewMs)) return { st: "unknown" };
+  return { st: Math.abs(skewMs) > 120000 ? "warn" : "ok", minutes: Math.round(skewMs / 60000) };
+}
+function geoVerdict(state) { // 定位授权：已允许提醒关掉，已拒绝/未询问通过，读不到测不出来
+  if (state === "granted") return { st: "warn" };
+  if (state === "denied" || state === "prompt") return { st: "ok" };
+  return { st: "unknown" };
+}
+// __PURE_END__
 
 // ---------- 浏览器侧测量 ----------
 function stunCheck(ms) { // STUN 候选地址：srflx 是 UDP 出口，host 是本机地址
@@ -373,6 +441,31 @@ var CHECKS = [
   if (R.udp === false) return { st: "ok", val: "没有 UDP 候选地址（UDP 已在路由器上拒绝）" };
   return { st: "unknown", val: "没拿到 UDP 候选地址（STUN 不通）" };
 } },
+{ id: "exit-geo", sec: "sec-exit", name: "出口归属", run: function() {
+  var i = SHARED.ipinfo;
+  if (!i || !i.ip) return { st: "unknown", val: "归属端点没响应" };
+  var where = [i.city, i.region, countryName(i.country || "")].filter(Boolean).join(" · ");
+  var val = where + (i.org ? " · " + i.org : "");
+  // IP 定位库经常不准到城市：时区对不上只提醒，不判失败
+  if (i.timezone && R.tz_zone && i.timezone !== R.tz_zone)
+    return { st: "warn", val: val + "；IP 时区 " + i.timezone + "，路由器时区 " + R.tz_zone, hint: "IP 定位不一定准到城市，先看时区那项；时区对了这项可以不管" };
+  return { st: "info", val: val };
+} },
+{ id: "device", sec: "sec-region", name: "设备与系统", run: function() {
+  var p = parseUA(navigator.userAgent);
+  var extra = "";
+  var d = SHARED.uaData;
+  if (d && d.platform) extra = " · UA-CH：" + d.platform + (d.platformVersion ? " " + d.platformVersion : "") + (d.model ? " · " + d.model : "");
+  var val = p.device + " · " + p.os + " · " + p.browser + extra;
+  // UA 声称的系统和 platform/触屏对不上，多半是改 UA 的插件
+  var plat = navigator.platform || "";
+  var touch = ("ontouchstart" in window) || navigator.maxTouchPoints > 0;
+  if ((/Win/.test(plat) && p.os.indexOf("Windows") !== 0) || (/Mac/.test(plat) && p.os !== "macOS" && p.os !== "iOS")
+      || (p.device === "电脑" && /iPhone|Android/.test(navigator.userAgent)))
+    return { st: "warn", val: val, hint: "浏览器报的系统和实际对不上：关掉改 UA/反指纹一类插件，用真实浏览器" };
+  if (p.device === "电脑" && touch && p.os.indexOf("Windows") !== 0) val += " · 触屏";
+  return { st: "info", val: val };
+} },
 { id: "tz", sec: "sec-region", name: "时区", run: function() {
   var name = tzName(), off = tzOffset(), roff = routerOffsetMinutes();
   var val = (name || "未知时区") + "（UTC" + (off >= 0 ? "+" : "") + (off / 60) + "）";
@@ -381,12 +474,13 @@ var CHECKS = [
   return { st: "fail", val: val + "；路由器时区 " + R.tz_zone, hint: "把这台设备的时区改成出口国家所在时区（设置 → 日期与时间）" };
 } },
 { id: "lang", sec: "sec-region", name: "语言", run: function() {
-  var lang = (navigator.language || "") + (navigator.languages && navigator.languages.length > 1 ? "（另有 " + navigator.languages.slice(1).join("、") + "）" : "");
-  if (!SHARED.country) return { st: "unknown", val: lang + "；没读到出口国家" };
-  var region = langRegion(navigator.language);
-  if (!region) return { st: "ok", val: lang + "；语言没写地区，不矛盾" };
-  if (region === SHARED.country) return { st: "ok", val: lang + "；出口在" + countryName(SHARED.country) };
-  return { st: "fail", val: lang + "；出口在" + countryName(SHARED.country), hint: "把这台设备的语言改成出口国家的语言" };
+  var langs = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || ""];
+  var val = "语言顺序：" + langs.join("、");
+  var v = langVerdict(langs, SHARED.country);
+  if (v.st === "unknown") return { st: "unknown", val: val + "；没读到出口国家" };
+  if (v.st === "ok") return { st: "ok", val: val + "；出口在" + countryName(SHARED.country) + "（中文排第二没问题）" };
+  return { st: "fail", val: val + "；出口在" + countryName(SHARED.country),
+    hint: "把英文放第一、中文放第二即可，不用删中文，也不用删中文输入法（设置 → 语言）" };
 } },
 { id: "locale", sec: "sec-region", name: "区域格式", run: function() {
   var o = {};
@@ -397,6 +491,12 @@ var CHECKS = [
   if (!region) return { st: "ok", val: val + "；区域格式没写地区，不矛盾" };
   if (region === SHARED.country) return { st: "ok", val: val + "；出口在" + countryName(SHARED.country) };
   return { st: "fail", val: val + "；出口在" + countryName(SHARED.country), hint: "把这台设备的区域格式改成出口国家的" };
+} },
+{ id: "clock", sec: "sec-region", name: "时钟偏差", run: function() {
+  var v = clockVerdict(SHARED.serverDate == null ? null : Date.now() - SHARED.serverDate);
+  if (v.st === "unknown") return { st: "unknown", val: "没拿到服务端时间" };
+  if (v.st === "warn") return { st: "warn", val: "这台设备时钟和服务端差约 " + Math.abs(v.minutes) + " 分钟", hint: "打开自动校时（设置 → 日期与时间 → 自动设置时间）" };
+  return { st: "ok", val: "时钟准（和服务端差不到 2 分钟）" };
 } },
 { id: "webrtc", sec: "sec-leak", name: "WebRTC 候选地址", run: function() {
   var s = SHARED.stun;
@@ -426,6 +526,14 @@ var CHECKS = [
   if (SHARED.doh) return { st: "ok", val: "1.1.1.1 / Google 加密解析能通" };
   return { st: "unknown", val: "加密解析没响应（测不出来）" };
 } },
+{ id: "geo", sec: "sec-leak", name: "定位授权", run: function() {
+  var v = geoVerdict(SHARED.geoPerm);
+  if (v.st === "warn") return { st: "warn", val: "这个浏览器已允许网站读定位",
+    hint: desktopOS(navigator.userAgent) ? "下载下面的一键设置脚本运行，或在浏览器设置里把定位改成拒绝；Mac 还要手动关系统定位服务"
+      : "在浏览器/系统设置里把定位权限关掉（手机没有一键脚本，手动改）" };
+  if (v.st === "ok") return { st: "ok", val: SHARED.geoPerm === "denied" ? "已拒绝网站读定位" : "还没允许过定位（网站问时选拒绝）" };
+  return { st: "unknown", val: "读不到定位授权状态" };
+} },
 { id: "canvas", sec: "sec-fp", name: "Canvas 哈希", run: function() {
   var h = canvasHash();
   return { st: "info", val: h ? "0x" + h : "读不到" };
@@ -443,6 +551,11 @@ var CHECKS = [
 { id: "fonts", sec: "sec-fp", name: "字体", run: function() {
   var f = fontList();
   return { st: "info", val: f.length ? "装了 " + f.length + " 个常见字体：" + f.join("、") : "没读到常见字体" };
+} },
+{ id: "storage", sec: "sec-fp", name: "浏览器存储", run: function() {
+  var s = SHARED.storage || {};
+  var quota = s.quota ? " · 存储配额约 " + (s.quota >= 1073741824 ? Math.round(s.quota / 1073741824) + "GB" : Math.round(s.quota / 1048576) + "MB") : "";
+  return { st: "info", val: "Cookie " + (navigator.cookieEnabled ? "启用" : "禁用") + " · 本地存储 " + (s.local ? "可用" : "不可用") + quota };
 } },
 { id: "trace", sec: "sec-headers", name: "出口服务信息", run: function() {
   var t = SHARED.cf;
@@ -489,6 +602,10 @@ var CHECKS = [
 { id: "block", sec: "sec-router", name: "域名停用规则", run: function() {
   if (R.domain_block === true) return { st: "info", val: "正在拦相关域名（环境不达标时自动拦）" };
   return { st: "info", val: "当前没在拦（环境达标）" };
+} },
+{ id: "client-id", sec: "sec-router", name: "本机设备标识", run: function() {
+  if (!R.client_mac) return { st: "info", val: "路由器没认出这台设备" };
+  return { st: "info", val: (R.client_name ? R.client_name + " · " : "") + R.client_mac + "（随机 Wi-Fi 地址会变，只用来确认弹的是这台）" };
 } },
 { id: "fw", sec: "sec-router", name: "固件与路由器时区", run: function() {
   return { st: "info", val: "固件 " + (R.firmware || "?") + " · 路由器时区 " + (R.tz_zone || "?") + (R.tz_label ? "（" + R.tz_label + "）" : "") };
@@ -550,6 +667,7 @@ function updateVerdict() {
       li.innerHTML = '<div class="issue-name">' + esc(c.name) + '</div>'
         + '<div class="issue-val">' + esc(r.val || "") + '</div>'
         + (r.hint ? '<div class="issue-hint">改法：' + esc(r.hint) + '</div>' : "");
+      addFixButton(li, c);
       fl.appendChild(li);
     });
   } else {
@@ -565,6 +683,7 @@ function updateVerdict() {
       li.innerHTML = '<div class="issue-name">' + esc(c.name) + '</div>'
         + '<div class="issue-val">' + esc(r.val || "") + '</div>'
         + (r.hint ? '<div class="issue-hint">改法：' + esc(r.hint) + '</div>' : "");
+      addFixButton(li, c);
       wl.appendChild(li);
     });
   } else {
@@ -645,8 +764,26 @@ function runAll() {
         fetch("/cgi-bin/api?a=tzcheck", { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ tz: tzName(), offset: tzOffset() }) }).catch(function() {});
       } catch (e) {}
+      // 本地异步读数：定位授权（只查状态，不请求定位）、UA-CH、存储配额
+      var localReads = Promise.all([
+        (navigator.permissions && navigator.permissions.query)
+          ? navigator.permissions.query({ name: "geolocation" }).then(function(p) { return p.state; }).catch(function() { return null; })
+          : Promise.resolve(null),
+        (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues)
+          ? navigator.userAgentData.getHighEntropyValues(["platform", "platformVersion", "model"]).catch(function() { return null; })
+          : Promise.resolve(null),
+        (navigator.storage && navigator.storage.estimate)
+          ? navigator.storage.estimate().catch(function() { return null; })
+          : Promise.resolve(null)
+      ]).then(function(r) {
+        SHARED.geoPerm = r[0]; SHARED.uaData = r[1];
+        var local = false;
+        try { localStorage.setItem("__t", "1"); localStorage.removeItem("__t"); local = true; } catch (e) {}
+        SHARED.storage = { local: local, quota: r[2] && r[2].quota };
+      });
+      showPreset();
       // 外部端点（走隧道去测，看到的就是出口）
-      return Promise.all([
+      return localReads.then(function() { return Promise.all([
         fetchText("https://www.cloudflare.com/cdn-cgi/trace", 6000).then(parseTrace).catch(function() { return null; }),
         fetchJSON("https://ipinfo.io/json", 6000).catch(function() { return null; }),
         fetchJSON("https://api.ip.sb/geoip", 6000).catch(function() { return null; }),
@@ -658,7 +795,7 @@ function runAll() {
         Promise.all([fetchOk("https://1.1.1.1/dns-query?name=example.com&type=A", 4000), fetchOk("https://dns.google/dns-query?name=example.com&type=A", 4000)]).then(function(r) { return r[0] || r[1]; }),
         fetchText("https://1.1.1.1/cdn-cgi/trace", 6000).then(parseTrace).catch(function() { return null; }),
         fetchJSON("https://httpbin.org/headers", 6000).catch(function() { return null; })
-      ]);
+      ]); });
     })
     .then(function(res) {
       SHARED.cf = res[0]; SHARED.ipinfo = res[1];
@@ -676,6 +813,68 @@ function runAll() {
       updateVerdict();
     })
     .catch(function() { updateVerdict(); });
+}
+
+// ---------- 一键设置脚本下载 ----------
+// 网页不能静默改电脑设置：这里只负责把脚本下载下来，用户双击运行、确认后才改。
+// 下载前先算 SHA256 显示在页面上，和保存的文件一致；脚本明文、不联网。
+var FIXABLE = { tz: "tz", lang: "lang", locale: "locale", geo: "geo" };
+function scriptUrl(mode, items) {
+  var os = desktopOS(navigator.userAgent);
+  if (!os || !R.tz_iana) return "";
+  var u = "/cgi-bin/api?a=device-setup&os=" + os + "&tz=" + encodeURIComponent(R.tz_iana)
+    + "&lang=" + encodeURIComponent(R.target_lang || "en-US") + "&mode=" + mode;
+  if (mode === "fix") u += "&items=" + items.join(",");
+  return u;
+}
+function downloadScript(mode, items, hashEl) {
+  var url = scriptUrl(mode, items);
+  if (!url) return;
+  fetch(url, { cache: "no-store" }).then(function(r) {
+    if (!r.ok) throw new Error("http " + r.status);
+    return r.text();
+  }).then(function(text) {
+    var save = function() {
+      var os = desktopOS(navigator.userAgent);
+      var blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = os === "windows" ? "device-setup.cmd" : "device-setup.command";
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function() { URL.revokeObjectURL(a.href); }, 5000);
+    };
+    if (window.crypto && crypto.subtle && hashEl) {
+      crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)).then(function(buf) {
+        var hex = Array.prototype.map.call(new Uint8Array(buf), function(b) {
+          return ("0" + b.toString(16)).slice(-2);
+        }).join("");
+        hashEl.textContent = "SHA256：" + hex;
+        save();
+      }).catch(save);
+    } else save();
+  }).catch(function() {
+    if (hashEl) hashEl.textContent = "脚本下载失败，稍后点“重新检测”再试";
+  });
+}
+function showPreset() {
+  var os = desktopOS(navigator.userAgent);
+  var card = $("preset-card");
+  if (!os || !R.tz_iana) { card.style.display = "none"; return; } // 手机不给脚本按钮，改法在各失败项里
+  card.style.display = "";
+  $("preset-note").textContent = "新电脑不用等检测出问题：下载脚本双击运行，时区、语言、区域和浏览器设置一次调成和出口（"
+    + (R.exit_city || R.tz_iana) + "）一致，改完回来点“重新检测”。脚本明文、不联网，先预览再改，带撤销脚本。"
+    + (os === "windows" ? "首次运行被 SmartScreen 拦时点“更多信息 → 仍要运行”。"
+      : "首次运行被拦时右键点文件选“打开”；定位服务那一步要手动关，脚本会打开设置页提醒。")
+    + "浏览器设置页之后会显示“由组织管理”，只是本机策略，没有远程控制。";
+}
+function addFixButton(li, c) {
+  var item = FIXABLE[c.id];
+  if (!item || !desktopOS(navigator.userAgent) || !R.tz_iana) return;
+  var btn = document.createElement("button");
+  btn.className = "fix-btn";
+  btn.textContent = "下载修复脚本（只改这一项）";
+  btn.addEventListener("click", function() { downloadScript("fix", [item], $("preset-hash")); });
+  li.appendChild(btn);
 }
 
 // ---------- 按钮 ----------
@@ -703,6 +902,7 @@ $("btn-optout").addEventListener("click", function() {
   });
 });
 $("btn-retry").addEventListener("click", function() { runAll(); });
+$("btn-preset").addEventListener("click", function() { downloadScript("preset", [], $("preset-hash")); });
 
 // 从路由器设置页点“开始检测”进来的：“完成”改成回设置页，不显示“不再提示”
 if (/[?&]from=setup\b/.test(location.search)) {
