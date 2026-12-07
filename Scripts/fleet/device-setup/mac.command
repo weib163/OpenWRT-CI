@@ -1,12 +1,15 @@
 #!/bin/bash
 # 设备设置脚本（Mac）：把这台电脑的时区、语言、区域和浏览器设置调成和路由器出口一致。
 # 明文脚本，不联网、不上传任何数据。只从自己路由器的检测页下载，别用别人转发的。
-# 首次运行可能被系统拦：右键点这个文件 → 打开 → 再点“打开”。
+# 首次运行可能被系统拦：右键点这个文件 → 打开 → 再点「打开」。
 
 IANA_TZ="{{IANA_TZ}}"
 CITY="{{CITY}}"
 MODE="{{MODE}}"            # preset=全部设置 fix=只改失败项
 FIX_ITEMS="{{FIX_ITEMS}}"  # fix 时要改的项，逗号分隔：tz,lang,locale,geo
+
+# 出错时停住窗口把错误打出来，不闪退
+trap 'echo ""; echo "[出错] 第 $LINENO 行没跑成，截图发给管理员。"; read -r -p "按回车退出"' ERR
 
 want() {
   [ "$MODE" = "preset" ] && return 0
@@ -17,7 +20,7 @@ echo ""
 echo "设备设置：把这台电脑调成和路由器出口（$CITY，$IANA_TZ）一致"
 echo "脚本不联网、不上传。改之前先备份原设置，并生成撤销脚本。"
 echo "注意：会给 Chrome 写三条浏览器策略（定位拒绝、WebRTC 只走代理、安全 DNS 关），"
-echo "写完 Chrome 设置页会显示“由组织管理”——只是本机设置，没有远程控制，撤销脚本能删掉。"
+echo "写完 Chrome 设置页会显示「由组织管理」——只是本机设置，没有远程控制，撤销脚本能删掉。"
 echo "定位服务开关受系统保护，脚本改不了：最后会打开设置页，请你自己关（这一步要手动）。"
 echo ""
 
@@ -73,12 +76,15 @@ if want tz; then
   sudo systemsetup -setusingnetworktime on >/dev/null 2>&1
   # 关自动时区（免得定位把时区改回去）；这条在新系统上可能要手动，失败不算错
   sudo defaults write /Library/Preferences/com.apple.timezone.auto Active -bool false 2>/dev/null
-  echo "[好] 网络校时已开；若系统设置里“自动设置时区”还开着，请手动关掉"
+  echo "[好] 网络校时已开；若系统设置里「自动设置时区」还开着，请手动关掉"
 fi
 
 # ===== 语言与区域 =====
 if want lang; then
-  defaults write NSGlobalDomain AppleLanguages -array "en-US" "zh-Hans"
+  # 目标两项放前面，原有其他语言跟在后面，不删（中文输入法不受影响）
+  REST="$(defaults read NSGlobalDomain AppleLanguages 2>/dev/null | tr -d '()",' | awk '{$1=$1};1' | tr ' ' '\n' | grep -v -e '^en-US$' -e '^zh-Hans$' -e '^$' || true)"
+  # shellcheck disable=SC2086
+  defaults write NSGlobalDomain AppleLanguages -array "en-US" "zh-Hans" $REST
   echo "[好] 语言顺序已设为 English (US) 第一、简体中文第二（注销重登后完全生效）"
 fi
 if want locale; then
@@ -90,7 +96,7 @@ fi
 defaults write com.google.Chrome DefaultGeolocationSetting -int 2
 defaults write com.google.Chrome WebRtcIPHandling -string "disable_non_proxied_udp"
 defaults write com.google.Chrome DnsOverHttpsMode -string "off"
-echo "[好] Chrome 策略已写（设置页会显示“由组织管理”，属正常；重启 Chrome 后生效）"
+echo "[好] Chrome 策略已写（设置页会显示「由组织管理」，属正常；重启 Chrome 后生效）"
 
 # ===== 只报告、不自动改的 =====
 VPN="$(pgrep -fl 'clash|v2ray|xray|sing-box|wireguard|openvpn|tailscale|warp' 2>/dev/null | head -3)"
@@ -101,12 +107,12 @@ if want geo; then
   echo ""
   echo "[要手动] 定位服务开关脚本改不了，现在打开设置页："
   echo "  隐私与安全性 → 定位服务 → 关掉（或至少关掉浏览器的定位）。"
-  echo "  Safari 的定位在 Safari 设置 → 网站 → 位置 里选“拒绝”。"
+  echo "  Safari 的定位在 Safari 设置 → 网站 → 位置 里选「拒绝」。"
   open "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices" 2>/dev/null \
     || open "/System/Library/PreferencePanes/Security.prefPane" 2>/dev/null
 fi
 
 echo ""
-echo "设置完成（定位那一步请确认已手动关掉）。回到路由器的检测页点“重新检测”，确认全绿。"
+echo "设置完成（定位那一步请确认已手动关掉）。回到路由器的检测页点「重新检测」，确认全绿。"
 echo "想恢复原样：双击 $UNDO"
 read -r -p "按回车退出"

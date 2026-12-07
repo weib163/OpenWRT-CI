@@ -1,10 +1,10 @@
 @echo off
-rem 设备设置脚本（Windows）：把这台电脑的时区、语言、区域和浏览器设置调成和路由器出口一致。
-rem 明文脚本，不联网、不上传任何数据。只从自己路由器的检测页下载，别用别人转发的。
-rem 首次运行 Windows 可能拦一下（SmartScreen），点“更多信息 → 仍要运行”。
+rem Device setup script (Windows). Plain text, no network, no upload.
+rem Only download it from your own router check page. SmartScreen: More info -> Run anyway.
 setlocal
 set "DEVICE_SETUP_SELF=%~f0"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=[IO.File]::ReadAllText('%~f0',[Text.Encoding]::UTF8); $i=$s.IndexOf('#__PS__'); iex $s.Substring($i+7)"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $s=[IO.File]::ReadAllText($env:DEVICE_SETUP_SELF,[Text.Encoding]::UTF8); $i=$s.IndexOf([char]10 + '#__PS__'); iex $s.Substring($i+8) } catch { Write-Host ''; Write-Host ('ERROR: ' + $_.Exception.Message) -ForegroundColor Red; Write-Host $_.ScriptStackTrace; Read-Host 'Press Enter to close' }"
+if errorlevel 1 pause
 endlocal
 exit /b
 #__PS__
@@ -42,7 +42,7 @@ if ($env:DEVICE_SETUP_ADMIN -eq "1") {
     $k = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeviceAccess\Global\{BFA794E4-F964-4FDB-90F6-51056BFE4B44}"
     if (-not (Test-Path $k)) { New-Item $k -Force | Out-Null }
     Set-ItemProperty $k -Name Value -Value "Deny"
-    Write-Host "  [好] 应用定位已关（不影响“查找我的设备”）"
+    Write-Host "  [好] 应用定位已关（不影响「查找我的设备」）"
   }
   Start-Sleep 2
   exit
@@ -52,7 +52,7 @@ Write-Host ""
 Write-Host "设备设置：把这台电脑调成和路由器出口（$City，$IanaTz）一致"
 Write-Host "脚本不联网、不上传。改之前先备份原设置，并生成撤销脚本。"
 Write-Host "注意：会给 Chrome/Edge 写三条浏览器策略（定位拒绝、WebRTC 只走代理、安全 DNS 关），"
-Write-Host "写完浏览器设置页会显示“由组织管理”——只是本机策略，没有远程控制，撤销脚本能删掉。"
+Write-Host "写完浏览器设置页会显示「由组织管理」——只是本机策略，没有远程控制，撤销脚本能删掉。"
 Write-Host ""
 
 # ===== 当前值（预览 + 备份用）=====
@@ -88,14 +88,15 @@ $backup = @{
 $backupPath = Join-Path $env:USERPROFILE "device-setup-backup.json"
 $backup | ConvertTo-Json | Set-Content -Encoding UTF8 $backupPath
 $undoPath = Join-Path $env:USERPROFILE "device-setup-undo.cmd"
-$undo = @"
-@echo off
-rem 撤销设备设置：恢复运行设置脚本之前的时区、语言、区域，并删掉浏览器策略。
-rem 时区和定位要管理员权限，会弹一次确认。
-powershell -NoProfile -ExecutionPolicy Bypass -Command "`$b=Get-Content -Raw '$backupPath'|ConvertFrom-Json; Set-WinUserLanguageList -LanguageList `$b.langs -Force; Set-Culture `$b.culture; Set-WinHomeLocation -GeoId `$b.geoId; Remove-Item 'HKCU:\Software\Policies\Google\Chrome' -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item 'HKCU:\Software\Policies\Microsoft\Edge' -Recurse -Force -ErrorAction SilentlyContinue; Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-Command',(\"Set-TimeZone -Id '\"+`$b.tz+\"'\")"
-echo 已恢复语言、区域并删掉浏览器策略；时区在弹出的管理员窗口里恢复。
-pause
-"@
+$undoLines = @(
+  '@echo off',
+  'rem Undo device setup: restore timezone, language, region; remove browser policies.',
+  'set "DEVICE_SETUP_BACKUP=__BACKUP_PATH__"',
+  'powershell -NoProfile -ExecutionPolicy Bypass -Command "$b=Get-Content -Raw $env:DEVICE_SETUP_BACKUP | ConvertFrom-Json; Set-WinUserLanguageList -LanguageList $b.langs -Force; Set-Culture $b.culture; Set-WinHomeLocation -GeoId $b.geoId; Remove-Item ''HKCU:\Software\Policies\Google\Chrome'' -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item ''HKCU:\Software\Policies\Microsoft\Edge'' -Recurse -Force -ErrorAction SilentlyContinue; $tz=$b.tz; Start-Process powershell -Verb RunAs -ArgumentList ''-NoProfile'',''-Command'',(''Set-TimeZone -Id '' + [char]39 + $tz + [char]39)"',
+  'echo Restored language and region, browser policies removed. Timezone restores in the admin window.',
+  'pause'
+)
+$undo = ($undoLines -join "`r`n").Replace('__BACKUP_PATH__', $backupPath)
 Set-Content -Encoding UTF8 $undoPath $undo
 Write-Host "[好] 原设置已备份到 $backupPath，撤销脚本在 $undoPath"
 
@@ -122,7 +123,7 @@ foreach ($pol in @("HKCU:\Software\Policies\Google\Chrome", "HKCU:\Software\Poli
   Set-ItemProperty $pol -Name WebRtcIPHandling -Value "disable_non_proxied_udp"
   Set-ItemProperty $pol -Name DnsOverHttpsMode -Value "off"
 }
-Write-Host "[好] Chrome/Edge 策略已写（设置页会显示“由组织管理”，属正常）"
+Write-Host "[好] Chrome/Edge 策略已写（设置页会显示「由组织管理」，属正常）"
 
 # ===== 只报告、不自动改的 =====
 $vpn = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match "^(clash|v2ray|xray|sing-box|wireguard|openvpn|tailscale|warp)" } | Select-Object -ExpandProperty ProcessName -Unique
@@ -141,6 +142,6 @@ if ((Want "tz") -or (Want "geo")) {
 }
 
 Write-Host ""
-Write-Host "设置完成。回到路由器的检测页点“重新检测”，确认全绿。"
+Write-Host "设置完成。回到路由器的检测页点「重新检测」，确认全绿。"
 Write-Host "想恢复原样：双击 $undoPath"
 Read-Host "按回车退出"
