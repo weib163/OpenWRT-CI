@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.21"
+M.VERSION = "1.4.22"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -2407,7 +2407,9 @@ function M.snapshot(state)
 	s.lan = running("dnsmasq")
 	s.proxy = M.env.exec("pidof sing-box >/dev/null 2>&1 && nft list table inet sing-box >/dev/null 2>&1 && echo ok")
 		:match("ok") ~= nil
-	s.screen = running("athena_led")
+	-- 屏幕驱动的程序叫 athena-led（中间是横线；配置和服务名才是 athena_led）。1.4.20、1.4.21 查成了下划线的名字，
+	-- 永远查不到，每台开机自检都报“屏幕不行”，还白白重启一次屏幕服务。老驱动万一叫下划线的也认
+	s.screen = running("athena-led") or running("athena_led")
 	s.setup = running("uhttpd")
 	-- 网页终端：固件里没带就不记（nil），带了记在不在运行
 	if M.env.exec("[ -x /usr/bin/ttyd ] && echo ok"):match("ok") then s.tty = running("ttyd") end

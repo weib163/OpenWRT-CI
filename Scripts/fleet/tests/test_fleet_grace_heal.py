@@ -99,6 +99,45 @@ class BootHealTests(Base):
         self.health()
         self.assertEqual(self.json_file("/tmp/fleet/bootcheck.json")["boot_id"], "boot-2")
 
+    def screen_on(self):
+        self.h.cursor.committed["athena_led"] = self.h.to_lua([{".name": "general", ".type": "settings", "enabled": "1"}])
+        self.h.cursor.staged["athena_led"] = self.h.cursor.committed["athena_led"]
+
+    def test_screen_running_is_not_reported(self):
+        """屏幕开着、驱动程序（athena-led，中间是横线）在跑：自检通过，不报、也不去重启屏幕。
+        1.4.20、1.4.21 查的是 athena_led（下划线），永远查不到，每台都报“屏幕不行”。"""
+        self.screen_on()
+        self.h.exec_map["pidof athena-led"] = "ok\n"
+        self.health()
+        bc = self.json_file("/tmp/fleet/bootcheck.json")
+        self.assertFalse(bc["fixed"] or bc["fail"], bc)
+        self.assertFalse([c for c in self.h.commands if "/v1/config" in c and "bc=" in c])
+        self.assertEqual(self.h.screen_restarts, 0)
+        self.assertFalse([m for m in self.h.logs if "开机自检" in m], self.h.logs)
+
+    def test_screen_really_down_is_restarted(self):
+        self.screen_on()  # 屏幕开着，驱动却没在跑
+        count = []
+
+        def restart():
+            count.append(1)
+            self.h.exec_map["pidof athena-led"] = "ok\n"  # 重启服务以后起来了
+        self.h.M.env.restart_screen = restart
+        self.health()
+        bc = self.json_file("/tmp/fleet/bootcheck.json")
+        self.assertEqual(list(bc["fixed"]), ["screen"])
+        self.assertFalse(bc["fail"])
+        self.assertTrue(count)
+        self.assertTrue(any("开机自检：screen 不正常" in m for m in self.h.logs), self.h.logs)
+
+    def test_screen_still_down_is_reported(self):
+        self.screen_on()
+        self.health()
+        bc = self.json_file("/tmp/fleet/bootcheck.json")
+        self.assertEqual(list(bc["fail"]), ["screen"])
+        self.assertGreaterEqual(self.h.screen_restarts, 1)
+        self.assertEqual(self.query()["bc"], ":screen:%d" % (self.h.now - 250))
+
     def test_waits_for_broadband(self):
         """宽带没通：先不查（DNS、海外链路都查不了），最多等半小时；宽带本身不报（断网另有记录）。"""
         self.h.files["/proc/net/route"] = "Iface\tDestination\tGateway \tFlags\n"
