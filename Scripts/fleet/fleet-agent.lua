@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.27"
+M.VERSION = "1.4.28"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -2314,6 +2314,34 @@ local function meter_read(name)
 	return tonumber(M.env.exec("nft list counter inet " .. M.METER_TABLE .. " " .. name .. " 2>/dev/null"):match("bytes (%d+)"))
 end
 
+-- 计数表的规则（nft 的写法：一条规则占一行，不能和右括号挤在同一行。1.4.26、1.4.27 就是挤在一行，
+-- 表一直建不起来，数出来永远是 0）。测试里拿真的 nft 检查这段。
+function M.meter_rules(addrs)
+	return table.concat({
+		"table inet " .. M.METER_TABLE,
+		"delete table inet " .. M.METER_TABLE,
+		"table inet " .. M.METER_TABLE .. " {",
+		"\tset nodes {",
+		"\t\ttype ipv4_addr",
+		"\t\telements = { " .. table.concat(addrs, ", ") .. " }",
+		"\t}",
+		"\tcounter up {",
+		"\t}",
+		"\tcounter down {",
+		"\t}",
+		"\tchain out {",
+		"\t\ttype filter hook output priority 0; policy accept;",
+		"\t\tip daddr @nodes counter name up",
+		"\t}",
+		"\tchain in {",
+		"\t\ttype filter hook input priority 0; policy accept;",
+		"\t\tip saddr @nodes counter name down",
+		"\t}",
+		"}",
+		"",
+	}, "\n")
+end
+
 -- 每分钟：节点地址变了就重建计数表；读计数器，把增量累加起来
 function M.meter(now)
 	local st = M.read_json(M.METER_FILE)
@@ -2342,15 +2370,7 @@ function M.meter(now)
 			if up >= (tonumber(st.up) or 0) then st.total = (tonumber(st.total) or 0) + up - (tonumber(st.up) or 0) end
 			if down >= (tonumber(st.down) or 0) then st.total = (tonumber(st.total) or 0) + down - (tonumber(st.down) or 0) end
 		end
-		M.env.run("nft -f - >/dev/null 2>&1 <<'EOF'\n"
-			.. "table inet " .. M.METER_TABLE .. "\n"
-			.. "delete table inet " .. M.METER_TABLE .. "\n"
-			.. "table inet " .. M.METER_TABLE .. " {\n"
-			.. "\tset nodes { type ipv4_addr; elements = { " .. table.concat(addrs, ", ") .. " } }\n"
-			.. "\tcounter up { }\n\tcounter down { }\n"
-			.. "\tchain out { type filter hook output priority 0; policy accept; ip daddr @nodes counter name up }\n"
-			.. "\tchain in { type filter hook input priority 0; policy accept; ip saddr @nodes counter name down }\n"
-			.. "}\nEOF")
+		M.env.run("nft -f - >/dev/null 2>&1 <<'EOF'\n" .. M.meter_rules(addrs) .. "EOF")
 		st.up, st.down, st.addrs = 0, 0, key
 	end
 	M.write_json(M.METER_FILE, st)

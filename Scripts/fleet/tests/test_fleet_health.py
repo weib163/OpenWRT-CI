@@ -1,3 +1,6 @@
+import subprocess
+import socket
+import shutil
 """1.4.3：健康数据、家里没人用才升级、升级后自检、远程操作（重启、重启代理、诊断）。
 
 运行：python3 -m unittest discover -s Scripts/fleet/tests -v
@@ -152,8 +155,8 @@ class VpnMeterTests(Base):
         rules = [c for c in self.h.commands if "table inet fleet-meter {" in c]
         self.assertEqual(len(rules), 1)
         self.assertIn("elements = { 198.51.100.7, 216.36.85.10 }", rules[0])  # 域名的节点查成地址
-        self.assertIn("hook output priority 0; policy accept; ip daddr @nodes counter name up", rules[0])
-        self.assertIn("hook input priority 0; policy accept; ip saddr @nodes counter name down", rules[0])
+        self.assertIn("hook output priority 0; policy accept;\n\t\tip daddr @nodes counter name up\n", rules[0])
+        self.assertIn("hook input priority 0; policy accept;\n\t\tip saddr @nodes counter name down\n", rules[0])
         self.assertNotIn("drop", rules[0])  # 只数不拦
         self.assertEqual(st["total"], 0)
         st = self.tick(up=1000, down=50_000)
@@ -193,6 +196,32 @@ class VpnMeterTests(Base):
         st = self.json_file("/tmp/fleet/vpn-bytes.json")
         self.assertEqual(st["total"], 0)
         self.assertAlmostEqual(st["boot"], self.h.now - 30, delta=2)
+
+    @unittest.skipUnless(shutil.which("nft"), "这台机器没有 nft")
+    def test_rules_are_accepted_by_real_nft(self):
+        """1.4.26、1.4.27 的计数规则写法不对，nft 不认，表一直建不起来，流量永远是 0，可假的 nft 测不出来。
+        这里拿真的 nft 检查；有权限的话真建一张表、发点流量，看两个计数器会不会涨、读数的写法对不对。"""
+        self.h.M.METER_TABLE = "fleet-meter-test"
+        rules = str(self.h.M.meter_rules(self.h.lua.table("127.0.0.1", "198.51.100.7")))
+        chk = subprocess.run(["nft", "-c", "-f", "-"], input=rules, capture_output=True, text=True)
+        if "Operation not permitted" in chk.stderr or "not permitted" in chk.stderr:
+            self.skipTest("没有权限跑 nft")
+        self.assertEqual((chk.returncode, chk.stderr), (0, ""), chk.stderr)
+        if os.geteuid() != 0 or subprocess.run(["nft", "-f", "-"], input=rules, capture_output=True, text=True).returncode != 0:
+            return
+        try:
+            srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
+            c = socket.create_connection(srv.getsockname()); a, _ = srv.accept()
+            c.sendall(b"x" * 20000); got = 0
+            while got < 20000:
+                got += len(a.recv(65536))
+            c.close(); a.close(); srv.close()
+            read = lambda n: int(re.search(r"bytes (\d+)", subprocess.run(
+                ["nft", "list", "counter", "inet", "fleet-meter-test", n], capture_output=True, text=True).stdout).group(1))
+            self.assertGreater(read("up"), 20000)
+            self.assertGreater(read("down"), 20000)
+        finally:
+            subprocess.run(["nft", "delete", "table", "inet", "fleet-meter-test"], capture_output=True)
 
     def test_no_proxy_config_reports_nothing(self):
         del self.h.files["/etc/fleet/proxy.json"]
