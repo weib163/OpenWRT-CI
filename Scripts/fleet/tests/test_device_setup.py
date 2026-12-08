@@ -33,12 +33,20 @@ class TzProfileTests(unittest.TestCase):
             "America/Phoenix": "US Mountain Standard Time",
             "America/Anchorage": "Alaskan Standard Time",
             "Pacific/Honolulu": "Hawaiian Standard Time",
+            "America/Vancouver": "Pacific Standard Time",
+            "America/Edmonton": "Mountain Standard Time",
+            "America/Regina": "Canada Central Standard Time",
+            "America/Winnipeg": "Central Standard Time",
+            "America/Toronto": "Eastern Standard Time",
+            "America/Halifax": "Atlantic Standard Time",
+            "America/St_Johns": "Newfoundland Standard Time",
+            "Asia/Shanghai": "China Standard Time",
         }
         for zone, win in expect.items():
             p = h.to_py(h.M.tz_profile(zone))
             self.assertEqual(p["win"], win, zone)
             self.assertTrue(p["city"], zone)
-        for bad in ("Asia/Shanghai", "", None, 5, 'America/Los_Angeles"; rm -rf /'):
+        for bad in ("Europe/London", "", None, 5, 'America/Los_Angeles"; rm -rf /'):
             self.assertIsNone(h.M.tz_profile(bad), repr(bad))
 
     def test_portal_status_new_fields(self):
@@ -126,7 +134,7 @@ class DeviceSetupTests(unittest.TestCase):
     def test_whitelist_rejects_injection(self):
         bad = [
             {"os": "linux"},
-            {"os": "windows", "tz": "Asia/Shanghai"},
+            {"os": "windows", "tz": "Europe/London"},
             {"os": "windows", "tz": 'America/Los_Angeles"; calc; "'},
             {"os": "windows", "tz": "America/Los_Angeles", "lang": "zh-CN"},
             {"os": "windows", "tz": "America/Los_Angeles", "lang": 'en-US"; calc'},

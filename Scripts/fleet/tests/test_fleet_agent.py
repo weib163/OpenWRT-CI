@@ -226,15 +226,19 @@ class ProxyTests(unittest.TestCase):
         self.handle("active")
         conf = self.h.proxy()
         rules = conf["route"]["rules"]
-        vpn = [r for r in rules if r.get("outbound") == "vpn" and "domain_suffix" in r][0]
-        dns = [r for r in conf["dns"]["rules"] if r.get("server") == "remote"][0]
+        # 走 VPN 的域名分几条规则（同出口锁定、苹果/微软/谷歌登录文件等），合并看
+        vpn_rules = [r for r in rules if r.get("outbound") == "vpn" and "domain_suffix" in r]
+        vpn_suffixes = [d for r in vpn_rules for d in r["domain_suffix"]]
+        dns_suffixes = [d for r in conf["dns"]["rules"] if r.get("server") == "remote"
+                        for d in r.get("domain_suffix", [])]
         for d in hosts:
-            self.assertIn(d, vpn["domain_suffix"])
-            self.assertIn(d, dns["domain_suffix"])
+            self.assertIn(d, vpn_suffixes)
+            self.assertIn(d, dns_suffixes)
         for d in ("gstatic.com", "fonts.gstatic.com", "connectivitycheck.gstatic.com", "fonts.googleapis.com"):
-            self.assertNotIn(d, vpn["domain_suffix"])
+            self.assertNotIn(d, vpn_suffixes)
         cn = [i for i, r in enumerate(rules) if r.get("rule_set")]
-        self.assertLess(rules.index(vpn), cn[0])
+        host_rule = [r for r in vpn_rules if "www.gstatic.com" in r["domain_suffix"]][0]
+        self.assertLess(rules.index(host_rule), cn[0])
         self.handle("expired")
         conf = self.h.proxy()
         for r in conf["route"]["rules"] + conf["dns"]["rules"]:
