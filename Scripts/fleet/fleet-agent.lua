@@ -1764,7 +1764,8 @@ end
 function M.ts_name_fix(ts)
 	local me = type(ts) == "table" and ts.BackendState == "Running" and type(ts.Self) == "table" and ts.Self or nil
 	if not me or type(me.HostName) ~= "string" then return false end
-	if me.HostName:lower():match("%-%x%x%x%x%x%x%x%x%x%x%x%x$") then return false end
+	local hn = me.HostName:lower():gsub("%-%d%d?%d?$", "") -- 重新登记过的，名字后面可能带 -2、-3
+	if hn:match("%-%x%x%x%x%x%x%x%x%x%x%x%x$") then return false end
 	local mac = (M.env.read("/sys/class/net/br-lan/address") or M.env.read("/sys/class/net/eth0/address") or ""):lower():gsub("[^%x]", "")
 	if #mac ~= 12 then return false end
 	local model = (M.board_name():match(",(.+)$") or ""):gsub("[^a-z0-9%-]", "")
