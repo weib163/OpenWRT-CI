@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.24"
+M.VERSION = "1.4.25"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -2633,8 +2633,23 @@ function M.diagnose()
 		M.firmware_version(), M.build_id(), M.VERSION, M.board_name(), tostring(M.mem_mb() or "?"),
 		total and tostring(math.floor(total / 1024)) or "?", tostring(M.cpu_temp() or "?"), sh("df -h /overlay /tmp", 4)))
 	local kbps = M.traffic_kbps(M.read_json(M.TRAFFIC_FILE) or {}, now, 600)
-	add("健康（7 天）", string.format("意外重启 %d 次，代理崩溃 %d 次；最近 10 分钟家里流量 %s",
-		rb, sc, kbps and (kbps .. " kbit/s") or "不知道"))
+	-- 出事的时间也写出来：好对上是不是刷机、断电、改设置那会儿
+	local function times(list)
+		local t = {}
+		for _, v in ipairs(list) do t[#t + 1] = os.date("!%m-%d %H:%M", v) end
+		return #t > 0 and ("（" .. table.concat(t, "、") .. " UTC）") or ""
+	end
+	local hl = M.health_log(now)
+	local rbt, sct = {}, {}
+	for _, b in ipairs(hl.boots) do
+		if type(b) == "table" and not b.p and tonumber(b.t) then rbt[#rbt + 1] = tonumber(b.t) end
+	end
+	for _, v in ipairs(hl.crashes) do if tonumber(v) then sct[#sct + 1] = tonumber(v) end end
+	for _, v in ipairs(M.read_json(M.CRASH_PENDING) or {}) do
+		if tonumber(v) and now - tonumber(v) < 7 * 86400 then sct[#sct + 1] = tonumber(v) end
+	end
+	add("健康（7 天）", string.format("意外重启 %d 次%s，代理崩溃 %d 次%s；最近 10 分钟家里流量 %s",
+		rb, times(rbt), sc, times(sct), kbps and (kbps .. " kbit/s") or "不知道"))
 	local wan = M.wan_iface()
 	local wtxt = "默认路由走 " .. (wan or "（没有：宽带断了）")
 	local ok, ws = pcall(json().parse, M.env.exec("ubus call network.interface.wan status 2>/dev/null"))
@@ -2746,7 +2761,7 @@ function M.diagnose()
 		tostring(state.status or "-"), tostring(state.chain or "-"), running("sing-box") and "在运行" or "没运行",
 		M.env.exec("nft list table inet sing-box >/dev/null 2>&1 && echo ok"):match("ok") and "在" or "没了",
 		pip or "查不到", lat_txt, gtxt))
-	add("最近日志：fleet-agent", sh("logread -e fleet-agent", 40))
+	add("最近日志：fleet-agent", sh("logread -e fleet-agent | grep -v 'crond\\['", 40))
 	add("最近日志：sing-box", sh("logread -e sing-box", 40))
 	add("内核", sh("dmesg", 20))
 	return M.redact(table.concat(out, "\n")):sub(1, 30000)
@@ -3565,7 +3580,8 @@ function M.proxy_watchdog()
 	if M.env.now() - last < 300 then return false end
 	M.env.write(M.PROXY_RESTART_STAMP, tostring(M.env.now()))
 	M.env.log("代理没在运行或防火墙规则丢了，重启代理")
-	pcall(M.note_crash, M.env.now())
+	-- 刚开机 3 分钟内代理还在起：照样拉一把，但不算崩溃（以前重启、刷机后会多记一次）
+	if (M.uptime() or 0) >= 180 then pcall(M.note_crash, M.env.now()) end
 	restart_proxy()
 	return true
 end

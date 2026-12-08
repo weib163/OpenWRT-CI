@@ -1772,6 +1772,20 @@ class HealthTests(unittest.TestCase):
         cmd = [c for c in self.h.commands if "pidof sing-box" in c][-1]
         self.assertIn("nft list table inet sing-box", cmd)
 
+    def test_proxy_not_up_right_after_boot_is_not_a_crash(self):
+        """1.4.25：刚开机 3 分钟内代理还在启动，照样拉一把，但不记“代理崩溃”（以前重启、刷机后每台都多记一次）。"""
+        self.h.files["/etc/fleet/proxy.json"] = "{}"
+        self.h.exec_map["pidof sing-box"] = ""
+        self.h.files["/proc/uptime"] = "100.00 1.00\n"
+        self.health()
+        self.assertEqual(self.h.restarts, 1)
+        self.assertEqual(self.h.M.health_counts(self.h.now)[1], 0)
+        self.h.now += 400
+        self.h.files["/proc/uptime"] = "500.00 1.00\n"
+        self.health()
+        self.assertGreater(self.h.restarts, 1)
+        self.assertGreaterEqual(self.h.M.health_counts(self.h.now)[1], 1)
+
     def test_needs_login_shows_on_screen_and_still_relogins(self):
         # 每分钟的检查只管屏幕；重新登录由每 10 分钟的同步去做（一小时最多一次）
         self.health()
