@@ -90,6 +90,9 @@ class DeviceSetupTests(unittest.TestCase):
                      "device-setup-backup.json", "device-setup-undo.cmd", "由组织管理"):
             self.assertIn(line, body)
         self.assertNotIn("{{", body)
+        # cmd.exe 只认 CRLF：LF 的 .cmd 双击会一闪而过、什么都不显示
+        self.assertIn("\r\n", body)
+        self.assertNotIn("\n", body.replace("\r\n", ""))
         self.assertIn("device-setup.cmd", raw["disposition"])
 
     def test_mac_fix_snapshot(self):

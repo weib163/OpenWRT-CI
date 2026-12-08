@@ -381,6 +381,11 @@ function M.device_setup(query)
 		MODE = mode, FIX_ITEMS = table.concat(items, ","),
 	}
 	local body = tpl:gsub("{{([%w_]+)}}", function(k) return values[k] or "" end)
+	if query.os == "windows" then
+		-- cmd.exe 只认 CRLF 行尾：模板是 LF，直接发下去会被当成一整行，
+		-- @echo off 后直接退出，窗口一闪而过、什么都不显示。发之前统一转 CRLF。
+		body = body:gsub("\r\n", "\n"):gsub("\n", "\r\n")
+	end
 	local name = query.os == "windows" and "device-setup.cmd" or "device-setup.command"
 	return 200, {}, { content_type = "text/plain", body = body, disposition = 'attachment; filename="' .. name .. '"' }
 end
