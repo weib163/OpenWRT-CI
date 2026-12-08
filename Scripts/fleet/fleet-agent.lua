@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.26"
+M.VERSION = "1.4.27"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -1758,6 +1758,23 @@ function M.screen_id(ts)
 	return hex and hex:sub(7):upper() or nil
 end
 
+-- 管理通道上的设备名该是“型号-12 位 MAC”（ts-autologin 登录时设的），管理页的 6 位设备码就是它的最后 6 位。
+-- 路由器后台的 tailscale 设置页保存过、或者别的办法重新登录过，名字会变回系统主机名（owrt），管理页上设备码就成了 OWRT。
+-- 这里每次同步看一眼：管理通道在线、名字不是这个样子，就按 ts-autologin 的算法改回去（只改名字，不重新登录）。
+function M.ts_name_fix(ts)
+	local me = type(ts) == "table" and ts.BackendState == "Running" and type(ts.Self) == "table" and ts.Self or nil
+	if not me or type(me.HostName) ~= "string" then return false end
+	if me.HostName:lower():match("%-%x%x%x%x%x%x%x%x%x%x%x%x$") then return false end
+	local mac = (M.env.read("/sys/class/net/br-lan/address") or M.env.read("/sys/class/net/eth0/address") or ""):lower():gsub("[^%x]", "")
+	if #mac ~= 12 then return false end
+	local model = (M.board_name():match(",(.+)$") or ""):gsub("[^a-z0-9%-]", "")
+	if model == "" then model = "router" end
+	local want = model .. "-" .. mac
+	M.env.log("管理通道上的设备名是 " .. me.HostName .. "，改回 " .. want)
+	M.env.run("tailscale set --hostname=" .. shell_quote(want) .. " >/dev/null 2>&1")
+	return true
+end
+
 function M.screen_command(port, secs, text)
 	return string.format("printf 'show %d %%s\\n' %s | nc 127.0.0.1 %d >/dev/null 2>&1 &",
 		secs, M.shell_quote(text), port)
@@ -3307,6 +3324,7 @@ function M.health_run()
 
 	local ok, v = pcall(json().parse, M.env.exec("tailscale status --json 2>/dev/null"))
 	local ts = ok and type(v) == "table" and v or nil
+	pcall(M.ts_name_fix, ts)
 	local ts_up -- 停用同步时不判断管理通道
 	if fleet_on then
 		ts_up = ts ~= nil and ts.BackendState == "Running"

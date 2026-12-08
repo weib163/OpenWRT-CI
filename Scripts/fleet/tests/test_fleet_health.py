@@ -202,6 +202,39 @@ class VpnMeterTests(Base):
         self.assertFalse([c for c in self.h.commands if "table inet fleet-meter {" in c])
 
 
+class TsNameTests(Base):
+    """1.4.27：管理通道上的设备名被改回系统主机名（owrt）时，自己改回“型号-MAC”。"""
+
+    def ts_json(self, host):
+        return json.dumps({"BackendState": "Running", "Self": {"HostName": host, "DNSName": host + ".fleet.internal.", "Online": True}})
+
+    def use(self, host):
+        old = [(k, v) for k, v in self.h.exec_map.items() if k != "tailscale status --json"]
+        self.h.exec_map.clear()
+        self.h.exec_map.update([("tailscale status --json", self.ts_json(host))] + old)
+
+    def sets(self):
+        return [c for c in self.h.commands if c.startswith("tailscale set --hostname")]
+
+    def test_hostname_like_name_is_set_back_to_model_mac(self):
+        self.h.files["/tmp/sysinfo/board_name"] = "jdcloud,re-ss-01\n"
+        self.h.files["/sys/class/net/br-lan/address"] = "dc:d8:7c:21:f7:74\n"
+        self.use("owrt")
+        self.health()
+        self.assertEqual(self.sets(), ["tailscale set --hostname='re-ss-01-dcd87c21f774' >/dev/null 2>&1"])
+
+    def test_good_name_and_offline_are_left_alone(self):
+        self.h.files["/tmp/sysinfo/board_name"] = "jdcloud,re-ss-01\n"
+        self.h.files["/sys/class/net/br-lan/address"] = "dc:d8:7c:21:f7:74\n"
+        self.use("re-ss-01-dcd87c21f774")
+        self.health()
+        self.use("re-ss-01-dcd87c21f774-2")
+        self.health()
+        self.assertEqual(self.sets(), [])
+        self.assertFalse(self.h.M.ts_name_fix(self.h.lua.eval('{BackendState="NeedsLogin", Self={HostName="owrt"}}')))
+        self.assertEqual(self.sets(), [])
+
+
 class BootAndCrashTests(Base):
     def boot(self, bid, uptime=60):
         self.h.files["/proc/sys/kernel/random/boot_id"] = bid + "\n"
