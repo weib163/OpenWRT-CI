@@ -27,9 +27,11 @@ function IsAdmin {
   return (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-# ===== 管理员段：时区、自动时区、定位（改完自动退出）=====
+# ===== 管理员段：时区、自动时区、定位、装机地区、浏览器策略（改完自动退出）=====
+# 浏览器策略写 HKLM（机器策略）：HKCU:\Software\Policies 在很多机器上被 ACL 锁住，
+# 普通用户建不了键，写了也白写；HKLM 要管理员，Chrome/Edge 照样读。
 if ($env:DEVICE_SETUP_ADMIN -eq "1") {
-  Write-Host "正在设置时区和定位（管理员权限）…"
+  Write-Host "正在设置时区、定位、装机地区和浏览器策略（管理员权限）…"
   if (Want "tz") {
     try { Set-TimeZone -Id $WinTz; Write-Host "  [好] 时区已设为 $WinTz（$City）" } catch { Write-Host "  [失败] 时区没改成：$_" }
     # 关自动时区，免得定位把时区改回去；自动校时保持开
@@ -40,9 +42,50 @@ if ($env:DEVICE_SETUP_ADMIN -eq "1") {
   }
   if (Want "geo") {
     $k = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeviceAccess\Global\{BFA794E4-F964-4FDB-90F6-51056BFE4B44}"
-    if (-not (Test-Path $k)) { New-Item $k -Force | Out-Null }
-    Set-ItemProperty $k -Name Value -Value "Deny"
-    Write-Host "  [好] 应用定位已关（不影响「查找我的设备」）"
+    try {
+      if (-not (Test-Path $k)) { New-Item $k -Force -ErrorAction Stop | Out-Null }
+      Set-ItemProperty $k -Name Value -Value "Deny" -ErrorAction Stop
+      Write-Host "  [好] 应用定位已关（不影响「查找我的设备」）"
+    } catch { Write-Host "  [失败] 应用定位没关成：$_" }
+  }
+  if (Want "locale") {
+    # 装机地区（设置里灰的「Device setup region」）：注册表 DeviceRegion 值，重启后显示
+    $drKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel\DeviceRegion"
+    $curDr = (Get-ItemProperty $drKey -Name DeviceRegion -ErrorAction SilentlyContinue).DeviceRegion
+    if ($curDr -eq $GeoId) { Write-Host "  [跳过] 装机地区已是目标值" }
+    else {
+      try {
+        if (-not (Test-Path $drKey)) { New-Item $drKey -Force -ErrorAction Stop | Out-Null }
+        Set-ItemProperty $drKey -Name DeviceRegion -Value $GeoId -ErrorAction Stop
+        Write-Host "  [好] 装机地区已改，重启后在「语言和区域」里显示为美国"
+      } catch {
+        # 该值常被系统保护、直接改不了：删掉旧值，重启后 Windows 按国家/地区（已设美国）重建
+        try {
+          Remove-ItemProperty $drKey -Name DeviceRegion -ErrorAction Stop
+          Write-Host "  [好] 装机地区旧值已删，重启后 Windows 会按国家/地区（美国）重建"
+        } catch { Write-Host "  [失败] 装机地区没改成：$_" }
+      }
+    }
+  }
+  # 浏览器策略：无条件写（preset 和 fix 都写，和以前覆盖范围一样），失败如实报
+  $polOk = 0
+  foreach ($pol in @("HKLM:\Software\Policies\Google\Chrome", "HKLM:\Software\Policies\Microsoft\Edge")) {
+    try {
+      if (-not (Test-Path $pol)) { New-Item $pol -Force -ErrorAction Stop | Out-Null }
+      Set-ItemProperty $pol -Name DefaultGeolocationSetting -Value 2 -ErrorAction Stop
+      Set-ItemProperty $pol -Name WebRtcIPHandling -Value "disable_non_proxied_udp" -ErrorAction Stop
+      Set-ItemProperty $pol -Name DnsOverHttpsMode -Value "off" -ErrorAction Stop
+      if (Want "locale") { Set-ItemProperty $pol -Name ApplicationLocaleValue -Value $Culture -ErrorAction Stop }
+      $polOk++
+    } catch { Write-Host "  [失败] 浏览器策略没写成（$pol）：$_" }
+  }
+  if ($polOk -eq 2) {
+    Write-Host "  [好] Chrome/Edge 策略已写（设置页会显示「由组织管理」，属正常）"
+    if (Want "locale") { Write-Host "  [好] Chrome/Edge 显示语言已设为 $Culture：浏览器要彻底退出再打开才生效（只关窗口不行，它还在后台跑）" }
+  } elseif ($polOk -eq 1) {
+    Write-Host "  [失败] Chrome/Edge 策略只写成了一个，另一个见上面的失败原因"
+  } else {
+    Write-Host "  [失败] Chrome/Edge 策略一个都没写成，定位/WebRTC/安全 DNS 策略不生效"
   }
   Start-Sleep 2
   exit
@@ -60,15 +103,17 @@ $curTz = (Get-TimeZone).Id
 $curLangs = @((Get-WinUserLanguageList).LanguageTag)
 $curCulture = (Get-Culture).Name
 $curGeo = (Get-WinHomeLocation).GeoId
+$curDeviceRegion = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel\DeviceRegion" -Name DeviceRegion -ErrorAction SilentlyContinue).DeviceRegion
+$curDeviceRegionName = switch ($curDeviceRegion) { 244 { "美国" } 45 { "中国" } $null { "未生成" } default { "代码 $curDeviceRegion" } }
 $advKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo"
 $curAdv = (Get-ItemProperty $advKey -ErrorAction SilentlyContinue).Enabled
 
 $plan = @()
 if (Want "tz")     { $plan += "时区：$curTz → $WinTz（$City）；关自动时区，自动校时保持开" }
 if (Want "lang")   { $plan += "语言顺序：$($curLangs -join ', ') → $($TargetLangs -join ', ')（保留中文输入法）" }
-if (Want "locale") { $plan += "区域格式：$curCulture → $Culture；国家/地区 GeoId：$curGeo → $GeoId（美国）；Chrome/Edge 显示语言改成 $Culture（网页读到的区域格式跟的是它）" }
+if (Want "locale") { $plan += "区域格式：$curCulture → $Culture；国家/地区 GeoId：$curGeo → $GeoId（美国）；装机地区：$curDeviceRegionName → 美国（重启后显示）；Chrome/Edge 显示语言改成 $Culture（网页读到的区域格式跟的是它）" }
 if (Want "geo")    { $plan += "定位：关应用定位；浏览器定位默认拒绝" }
-$plan += "浏览器策略：定位拒绝 / WebRTC 只走代理 UDP / 安全 DNS 关（Chrome 和 Edge）"
+$plan += "浏览器策略：定位拒绝 / WebRTC 只走代理 UDP / 安全 DNS 关（Chrome 和 Edge，管理员权限写机器策略）"
 $plan += "广告 ID：关（只管 Windows 应用，不管网页）"
 Write-Host "将要改的："
 $plan | ForEach-Object { Write-Host "  - $_" }
@@ -82,27 +127,31 @@ if ($ans -ne "Y" -and $ans -ne "y") { Write-Host "已取消，没有改任何设
 
 # ===== 备份 + 撤销脚本 =====
 $backup = @{
-  tz = $curTz; langs = $curLangs; culture = $curCulture; geoId = $curGeo; advertising = $curAdv
+  tz = $curTz; langs = $curLangs; culture = $curCulture; geoId = $curGeo; deviceRegion = $curDeviceRegion; advertising = $curAdv
   time = (Get-Date).ToString("s")
 }
 $backupPath = Join-Path $env:USERPROFILE "device-setup-backup.json"
 $undoPath = Join-Path $env:USERPROFILE "device-setup-undo.cmd"
-if ((Test-Path $backupPath) -and (Test-Path $undoPath)) {
-  # 已经跑过一次：保留第一次的备份，不然会把「已改过的值」当成原值
-  Write-Host "[跳过] 已有备份（$backupPath），保留最早的原设置，不覆盖"
-} else {
+# 撤销的管理员部分（恢复时区/装机地区、删 HKLM 浏览器策略）单独编码，
+# 免得嵌套引号把命令拼坏；备份路径直接写死进去，提权后不靠环境变量。
+$undoAdmin = '$b=Get-Content -Raw ''__BACKUP_PATH__'' | ConvertFrom-Json; Set-TimeZone -Id $b.tz; Remove-Item ''HKLM:\Software\Policies\Google\Chrome'' -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item ''HKLM:\Software\Policies\Microsoft\Edge'' -Recurse -Force -ErrorAction SilentlyContinue; if ($b.PSObject.Properties.Name -contains ''deviceRegion'') { if ($null -eq $b.deviceRegion) { Remove-ItemProperty ''HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel\DeviceRegion'' -Name DeviceRegion -ErrorAction SilentlyContinue } else { Set-ItemProperty ''HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel\DeviceRegion'' -Name DeviceRegion -Value $b.deviceRegion -ErrorAction SilentlyContinue } }'
+$undoAdminEnc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($undoAdmin.Replace('__BACKUP_PATH__', $backupPath.Replace("'", "''"))))
 $undoLines = @(
   '@echo off',
   'rem Undo device setup: restore timezone, language, region; remove browser policies.',
   'set "DEVICE_SETUP_BACKUP=__BACKUP_PATH__"',
-  'powershell -NoProfile -ExecutionPolicy Bypass -Command "$b=Get-Content -Raw $env:DEVICE_SETUP_BACKUP | ConvertFrom-Json; Set-WinUserLanguageList -LanguageList $b.langs -Force; Set-Culture $b.culture; Set-WinHomeLocation -GeoId $b.geoId; Remove-Item ''HKCU:\Software\Policies\Google\Chrome'' -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item ''HKCU:\Software\Policies\Microsoft\Edge'' -Recurse -Force -ErrorAction SilentlyContinue; $tz=$b.tz; Start-Process powershell -Verb RunAs -ArgumentList ''-NoProfile'',''-Command'',(''Set-TimeZone -Id '' + [char]39 + $tz + [char]39)"',
-  'echo Restored language and region, browser policies removed. Timezone restores in the admin window.',
+  'powershell -NoProfile -ExecutionPolicy Bypass -Command "$b=Get-Content -Raw $env:DEVICE_SETUP_BACKUP | ConvertFrom-Json; Set-WinUserLanguageList -LanguageList $b.langs -Force; Set-Culture $b.culture; Set-WinHomeLocation -GeoId $b.geoId; Remove-Item ''HKCU:\Software\Policies\Google\Chrome'' -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item ''HKCU:\Software\Policies\Microsoft\Edge'' -Recurse -Force -ErrorAction SilentlyContinue; Start-Process powershell -Verb RunAs -ArgumentList ''-NoProfile'',''-EncodedCommand'',''__UNDO_ADMIN_ENC__''"',
+  'echo Restored language and region, browser policies removed. Timezone and device region restore in the admin window.',
   'pause'
 )
-$undo = ($undoLines -join "`r`n").Replace('__BACKUP_PATH__', $backupPath)
-$backup | ConvertTo-Json | Set-Content -Encoding UTF8 $backupPath
+$undo = ($undoLines -join "`r`n").Replace('__BACKUP_PATH__', $backupPath).Replace('__UNDO_ADMIN_ENC__', $undoAdminEnc)
 Set-Content -Encoding UTF8 $undoPath $undo
-Write-Host "[好] 原设置已备份到 $backupPath，撤销脚本在 $undoPath"
+if (Test-Path $backupPath) {
+  # 已经跑过一次：保留第一次的备份，不然会把「已改过的值」当成原值；撤销脚本上面已刷新
+  Write-Host "[跳过] 已有备份（$backupPath），保留最早的原设置，不覆盖；撤销脚本已更新到 $undoPath"
+} else {
+  $backup | ConvertTo-Json | Set-Content -Encoding UTF8 $backupPath
+  Write-Host "[好] 原设置已备份到 $backupPath，撤销脚本在 $undoPath"
 }
 
 # ===== 用户段 =====
@@ -122,16 +171,9 @@ if (Want "locale") {
 if (-not (Test-Path $advKey)) { New-Item $advKey -Force | Out-Null }
 Set-ItemProperty $advKey -Name Enabled -Value 0
 Write-Host "[好] 广告 ID 已关"
-foreach ($pol in @("HKCU:\Software\Policies\Google\Chrome", "HKCU:\Software\Policies\Microsoft\Edge")) {
-  if (-not (Test-Path $pol)) { New-Item $pol -Force | Out-Null }
-  Set-ItemProperty $pol -Name DefaultGeolocationSetting -Value 2
-  Set-ItemProperty $pol -Name WebRtcIPHandling -Value "disable_non_proxied_udp"
-  Set-ItemProperty $pol -Name DnsOverHttpsMode -Value "off"
-  if (Want "locale") { Set-ItemProperty $pol -Name ApplicationLocaleValue -Value $Culture }
-}
-Write-Host "[好] Chrome/Edge 策略已写（设置页会显示「由组织管理」，属正常）"
+# 浏览器策略在下面的管理员段写 HKLM，这里不写 HKCU（很多机器上被 ACL 锁住，写不进去）
 if (Want "locale") {
-  Write-Host "[好] Chrome/Edge 显示语言已设为 $Culture：浏览器要彻底退出再打开才生效（只关窗口不行，它还在后台跑）"
+  Write-Host "[提醒] Chrome/Edge 显示语言策略在管理员段写入；写成功后浏览器要彻底退出再打开才生效（只关窗口不行，它还在后台跑）"
   $running = @(Get-Process -Name chrome, msedge -ErrorAction SilentlyContinue)
   if ($running.Count -gt 0) {
     $close = Read-Host "Chrome/Edge 还在运行。输入 Y 现在帮你彻底关掉（下次打开可以恢复标签页），直接回车跳过"
@@ -174,19 +216,19 @@ if (-not $cfgFound) { Write-Host "[跳过] 没找到桌面应用配置文件（�
 $vpn = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match "^(clash|v2ray|xray|sing-box|wireguard|openvpn|tailscale|warp)" } | Select-Object -ExpandProperty ProcessName -Unique
 if ($vpn) { Write-Host "[提醒] 这台电脑上还有代理/VPN 软件在跑：$($vpn -join ', ')。请自己关掉，脚本不会杀进程。" }
 
-# ===== 管理员段（时区/定位）=====
-if ((Want "tz") -or (Want "geo")) {
-  if (IsAdmin) { $env:DEVICE_SETUP_ADMIN = "1"; Start-Process cmd -ArgumentList "/c", "`"$env:DEVICE_SETUP_SELF`"" -Wait -NoNewWindow }
-  else {
-    Write-Host "改时区和定位要管理员权限，接下来会弹确认窗口…"
-    $env:DEVICE_SETUP_ADMIN = "1"
-    try {
-      Start-Process cmd -Verb RunAs -ArgumentList "/c", "`"$env:DEVICE_SETUP_SELF`"" -Wait
-    } catch { Write-Host "[失败] 管理员确认被取消，时区/定位没改。其余已改好，可重新运行本脚本再试。" }
-  }
+# ===== 管理员段（时区/定位/装机地区/浏览器策略）=====
+# 浏览器策略每次都写、且要管理员，所以不管 fix 只勾了哪项，都要走管理员段
+if (IsAdmin) { $env:DEVICE_SETUP_ADMIN = "1"; Start-Process cmd -ArgumentList "/c", "`"$env:DEVICE_SETUP_SELF`"" -Wait -NoNewWindow }
+else {
+  Write-Host "改时区、定位、装机地区和浏览器策略要管理员权限，接下来会弹确认窗口…"
+  $env:DEVICE_SETUP_ADMIN = "1"
+  try {
+    Start-Process cmd -Verb RunAs -ArgumentList "/c", "`"$env:DEVICE_SETUP_SELF`"" -Wait
+  } catch { Write-Host "[失败] 管理员确认被取消，时区/定位/装机地区/浏览器策略没改。其余已改好，可重新运行本脚本再试。" }
 }
 
 Write-Host ""
 Write-Host "设置完成。回到路由器的检测页点「重新检测」，确认全绿。"
+if (Want "locale") { Write-Host "装机地区要重启一次后，设置里才会显示为美国。" }
 Write-Host "想恢复原样：双击 $undoPath"
 Read-Host "按回车退出"

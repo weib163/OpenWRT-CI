@@ -90,10 +90,27 @@ class DeviceSetupTests(unittest.TestCase):
                      "device-setup-backup.json", "device-setup-undo.cmd", "由组织管理"):
             self.assertIn(line, body)
         self.assertNotIn("{{", body)
+        # 浏览器策略写 HKLM 机器策略（HKCU Policies 被 ACL 锁住，普通用户写不进去），
+        # 失败如实报 [失败]，不许假成功；装机地区修复也在模板里
+        for line in ("HKLM:\\Software\\Policies\\Google\\Chrome",
+                     "HKLM:\\Software\\Policies\\Microsoft\\Edge",
+                     "ApplicationLocaleValue", "DeviceRegion", "装机地区",
+                     "[失败] 浏览器策略没写成", "-EncodedCommand"):
+            self.assertIn(line, body)
+        self.assertNotIn('foreach ($pol in @("HKCU:', body)
         # cmd.exe 只认 CRLF：LF 的 .cmd 双击会一闪而过、什么都不显示
         self.assertIn("\r\n", body)
         self.assertNotIn("\n", body.replace("\r\n", ""))
         self.assertIn("device-setup.cmd", raw["disposition"])
+
+    def test_windows_fix_lang_still_elevates_for_policies(self):
+        # fix 只勾 lang 也要走管理员段：浏览器策略每次都写、且写 HKLM 要管理员
+        code, _, raw = self.setup(os="windows", tz="America/Los_Angeles", lang="en-US",
+                                  mode="fix", items="lang")
+        self.assertEqual(code, 200)
+        body = raw["body"]
+        self.assertIn("HKLM:\\Software\\Policies\\Google\\Chrome", body)
+        self.assertNotIn('if ((Want "tz") -or (Want "geo"))', body)
 
     def test_mac_fix_snapshot(self):
         code, _, raw = self.setup(os="mac", mode="fix", items="tz,geo")  # tz 缺省用路由器时区
