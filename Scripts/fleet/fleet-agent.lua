@@ -3570,6 +3570,14 @@ M.TZ_PROFILES = {
 	["America/Phoenix"] = { win = "US Mountain Standard Time", city = "凤凰城" },
 	["America/Anchorage"] = { win = "Alaskan Standard Time", city = "安克雷奇" },
 	["Pacific/Honolulu"] = { win = "Hawaiian Standard Time", city = "檀香山" },
+	["America/Vancouver"] = { win = "Pacific Standard Time", city = "温哥华" },
+	["America/Edmonton"] = { win = "Mountain Standard Time", city = "埃德蒙顿" },
+	["America/Regina"] = { win = "Canada Central Standard Time", city = "里贾纳" },
+	["America/Winnipeg"] = { win = "Central Standard Time", city = "温尼伯" },
+	["America/Toronto"] = { win = "Eastern Standard Time", city = "多伦多" },
+	["America/Halifax"] = { win = "Atlantic Standard Time", city = "哈利法克斯" },
+	["America/St_Johns"] = { win = "Newfoundland Standard Time", city = "圣约翰斯" },
+	["Asia/Shanghai"] = { win = "China Standard Time", city = "上海" },
 }
 -- 目标语言顺序：英文第一、中文第二（保留中文输入法，不删中文）
 M.TARGET_LANG = "en-US"
