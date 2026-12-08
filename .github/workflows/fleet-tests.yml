@@ -39,7 +39,7 @@ jobs:
       - name: Traffic counter rules load in real nftables and count
         run: |
           sudo apt-get install -y nftables >/dev/null
-          sudo env "PATH=$PATH" python3 -m unittest -v Scripts/fleet/tests/test_fleet_health.py -k real_nft 2>&1 | tee /tmp/nft-test.log
+          sudo env "PATH=$PATH" "PYTHONPATH=$(python3 -m site --user-site)" python3 -m unittest discover -s Scripts/fleet/tests -k real_nft -v 2>&1 | tee /tmp/nft-test.log
           grep -q "test_rules_are_accepted_by_real_nft.*ok" /tmp/nft-test.log
 
       - name: Shell syntax
