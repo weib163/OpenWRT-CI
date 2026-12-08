@@ -505,5 +505,28 @@ class CgiTests(unittest.TestCase):
         self.assertEqual(body["pay_files"], [])  # 页面脚本按数组用
 
 
+class PortalExitCheckTests(unittest.TestCase):
+    """检测页「各服务看到的出口」：两个出口本来就同时存在——国内直连（家里 IP）+ 海外走隧道（落地 IP）。
+    6 个端点里 myip.ipip.net 是国内服务、按分流直连，读到家里 IP 是正常现象，不能和海外 5 个
+    混在一起判不一致（1.4.24 只把 ipinfo/ip.sb 改走 VPN，漏了这个设计问题，一直误报）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(HERE, "..", "portal.html"), encoding="utf-8") as f:
+            cls.html = f.read()
+
+    def test_domestic_endpoint_classified_separately(self):
+        # ipip 标 domestic，其余 5 个标 overseas
+        self.assertIn('{ src: "ipip", kind: "domestic"', self.html)
+        for src in ("cf", "ipinfo", "ipsb", "svc-a", "svc-b"):
+            self.assertIn('{ src: "%s", kind: "overseas"' % src, self.html)
+        # 判定只看海外端点是否一致，国内直连单独显示、不判失败
+        self.assertIn('e.kind !== "domestic"', self.html)
+        self.assertIn("国内流量不走隧道，正常", self.html)
+        self.assertIn("海外出口不一致", self.html)
+        # 旧的混判文案不能回来
+        self.assertNotIn("出口 IP 在变，或者有流量没走隧道", self.html)
+
+
 if __name__ == "__main__":
     unittest.main()

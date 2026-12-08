@@ -415,13 +415,26 @@ var CHECKS = [
   return { st: "fail", val: "没读到出口 IP", hint: "路由器还没同步到状态，稍后点“重新检测”再试一次" };
 } },
 { id: "exit-svc", sec: "sec-exit", name: "各服务看到的出口", run: function() {
-  var ips = SHARED.ips;
-  if (!ips.length) return { st: "unknown", val: "各服务端点都没响应" };
+  // 两个出口本来就同时存在：国内流量直连（家里宽带 IP），海外流量走隧道（落地 IP）。
+  // 海外端点（cf/ipinfo/ip.sb/chatgpt/claude）必须全读到同一个落地 IP；
+  // 国内端点（ipip，国内服务、按分流直连）读到家里 IP 是正常现象，单独显示、不判失败。
+  // 只有海外端点互相不一致、和路由器报的出口对不上、或读到国内直连 IP（漏了），才报警。
+  var overseas = SHARED.ips.filter(function(e) { return e.kind !== "domestic"; });
+  var domestic = SHARED.ips.filter(function(e) { return e.kind === "domestic"; });
+  if (!overseas.length) return { st: "unknown", val: "海外服务端点都没响应" };
   var counts = {}, list = [];
-  ips.forEach(function(e) { if (!counts[e.ip]) { counts[e.ip] = 0; list.push(e.ip); } counts[e.ip]++; });
-  var val = ips.length + " 个服务端点，读到 " + list.map(function(ip) { return ip + " ×" + counts[ip]; }).join("、");
-  if (list.length === 1 && (!R.egress || list[0] === R.egress)) return { st: "ok", val: val };
-  return { st: "fail", val: val, hint: "出口 IP 在变，或者有流量没走隧道：先看下面“路由器侧状态”里的代理状态" };
+  overseas.forEach(function(e) { if (!counts[e.ip]) { counts[e.ip] = 0; list.push(e.ip); } counts[e.ip]++; });
+  var val = "海外 " + overseas.length + " 个端点，读到 "
+    + list.map(function(ip) { return ip + " ×" + counts[ip]; }).join("、");
+  var homeIp = domestic.length ? domestic[0].ip : "";
+  if (homeIp) val += "；国内直连 " + homeIp + "（国内流量不走隧道，正常）";
+  if (list.length > 1)
+    return { st: "fail", val: val, hint: "海外出口不一致：有海外流量没走隧道，或者出口 IP 在变。先看下面“路由器侧状态”里的代理状态" };
+  if (R.egress && list[0] !== R.egress)
+    return { st: "fail", val: val, hint: "海外服务看到的出口和路由器报的出口（" + R.egress + "）对不上：先看下面“路由器侧状态”里的代理状态" };
+  if (homeIp && list[0] === homeIp && !R.egress)
+    return { st: "warn", val: val, hint: "海外端点读到的和国内直连是同一个 IP，路由器又没报出口，没法确认海外流量走没走隧道" };
+  return { st: "ok", val: val };
 } },
 { id: "dns-exit", sec: "sec-exit", name: "DNS 出口", run: function() {
   var t = SHARED.dnsTrace;
@@ -782,7 +795,7 @@ function runAll() {
         SHARED.storage = { local: local, quota: r[2] && r[2].quota };
       });
       showPreset();
-      // 外部端点（走隧道去测，看到的就是出口）
+      // 外部端点：海外 5 个走隧道测落地出口；myip.ipip.net 是国内服务、直连测家里出口，两个出口分开判
       return localReads.then(function() { return Promise.all([
         fetchText("https://www.cloudflare.com/cdn-cgi/trace", 6000).then(parseTrace).catch(function() { return null; }),
         fetchJSON("https://ipinfo.io/json", 6000).catch(function() { return null; }),
@@ -800,12 +813,13 @@ function runAll() {
     .then(function(res) {
       SHARED.cf = res[0]; SHARED.ipinfo = res[1];
       SHARED.ips = [];
-      if (res[0] && res[0].ip) SHARED.ips.push({ src: "cf", ip: res[0].ip });
-      if (res[1] && res[1].ip) SHARED.ips.push({ src: "ipinfo", ip: res[1].ip });
-      if (res[2] && res[2].ip) SHARED.ips.push({ src: "ipsb", ip: res[2].ip });
-      if (res[3] && res[3].ip) SHARED.ips.push({ src: "svc-a", ip: res[3].ip });
-      if (res[4] && res[4].ip) SHARED.ips.push({ src: "svc-b", ip: res[4].ip });
-      if (typeof res[5] === "string") { var m = res[5].match(/(\d{1,3}\.){3}\d{1,3}/); if (m) SHARED.ips.push({ src: "ipip", ip: m[0] }); }
+      // 海外端点走隧道、应读到落地 IP；ipip 是国内服务、按分流直连，读到家里 IP 属正常，标 domestic 分开判
+      if (res[0] && res[0].ip) SHARED.ips.push({ src: "cf", kind: "overseas", ip: res[0].ip });
+      if (res[1] && res[1].ip) SHARED.ips.push({ src: "ipinfo", kind: "overseas", ip: res[1].ip });
+      if (res[2] && res[2].ip) SHARED.ips.push({ src: "ipsb", kind: "overseas", ip: res[2].ip });
+      if (res[3] && res[3].ip) SHARED.ips.push({ src: "svc-a", kind: "overseas", ip: res[3].ip });
+      if (res[4] && res[4].ip) SHARED.ips.push({ src: "svc-b", kind: "overseas", ip: res[4].ip });
+      if (typeof res[5] === "string") { var m = res[5].match(/(\d{1,3}\.){3}\d{1,3}/); if (m) SHARED.ips.push({ src: "ipip", kind: "domestic", ip: m[0] }); }
       SHARED.country = (res[1] && res[1].country) || (res[0] && res[0].loc) || (res[2] && res[2].country_code) || "";
       SHARED.stun = res[6]; SHARED.ipv6 = res[7]; SHARED.doh = res[8];
       SHARED.dnsTrace = res[9]; SHARED.headers = res[10];
