@@ -614,6 +614,20 @@ M.PROXY_DOMAINS = {
 -- 海外开通时走 VPN；没开通时不动（照国内名单直连），免得到期后安卓、Chrome 的联网检测（www.gstatic.com）不通。
 -- 谷歌字体、统计、广告、更新、connectivitycheck.gstatic.com 不在里面：很多国内网站也用，照常直连。
 M.VPN_ONLY_DOMAINS = { "www.gstatic.com", "ssl.gstatic.com", "recaptcha.net", "ipinfo.io", "ip.sb" }
+-- 指定域名停用名单那一组服务和它的关联域名（支付、风控、客服、统计、报错、验证码）：
+-- 必须和主会话同一个出口。以前它们不在任何强制名单里，靠“海外默认走 VPN”兜底，
+-- 一旦被国内名单（geosite-cn/geoip-cn）收进去、或被下发的直连名单带上，就会用家里
+-- 宽带直连，主会话是海外 IP、支付/风控域名却是中国 IP。现在显式锁定：排在直连名单
+-- 和国内名单前面，海外开通时走 VPN（DNS 也经 VPN 查），没开通时断开，绝不直连。
+-- 后缀匹配：stripe.com 覆盖 r.stripe.com、api.stripe.com 等全部子域。
+M.SAME_EXIT_DOMAINS = {
+	"claude.ai", "anthropic.com", "claude.com", "claudeusercontent.com",
+	"claude.app", "claudemcpcontent.com", "clau.de",
+	"stripe.com", "stripe.network",
+	"intercom.io", "intercomcdn.com",
+	"statsigapi.net", "sentry.io", "datadoghq.com", "siftscience.com",
+	"challenges.cloudflare.com", "cloudflarechallenge.com",
+}
 -- Telegram 的软件不查域名、直接连它自己的服务器 IP，所以这些 IP 段也一定走 VPN（Telegram 公布的段）
 M.PROXY_IPS = {
 	"91.105.192.0/23", "91.108.4.0/22", "91.108.8.0/21", "91.108.16.0/21", "91.108.56.0/22",
@@ -719,12 +733,9 @@ function M.proxy_config(cfg, rules)
 	end
 	route_rules[#route_rules + 1] = { ip_cidr = array(M.PRIVATE), action = "route", outbound = "direct" }
 	if #ips > 0 then route_rules[#route_rules + 1] = { ip_cidr = ips, action = "route", outbound = "direct" } end
-	if #domains > 0 then
-		route_rules[#route_rules + 1] = { domain_suffix = domains, action = "route", outbound = "direct" }
-		dns_rules[#dns_rules + 1] = { domain_suffix = domains, action = "route", server = "local" }
-	end
-	-- 指定域名停用规则：这一轮要拦时，名单里的域名在 DNS 和路由两层都拒绝，
-	-- 插在直连名单之后、国内名单和最终出口之前；不要拦时不加，照常走 VPN。
+	-- 指定域名停用规则：这一轮要拦时，名单里的域名在 DNS 和路由两层都拒绝；
+	-- 不要拦时不加，照常走 VPN。排在下发的直连名单前面：直连名单里就算有这些
+	-- 域名，也不能把停用规则绕过去。
 	local block_domains = array()
 	if cfg and cfg.domain_block == true then
 		local src = (cfg.domain_block_domains and #cfg.domain_block_domains > 0)
@@ -734,6 +745,21 @@ function M.proxy_config(cfg, rules)
 	if #block_domains > 0 then
 		route_rules[#route_rules + 1] = { domain_suffix = block_domains, action = "reject" }
 		dns_rules[#dns_rules + 1] = { domain_suffix = block_domains, action = "reject" }
+	end
+	-- 同出口锁定（见 M.SAME_EXIT_DOMAINS）：排在直连名单和国内名单前面，
+	-- 海外开通时走 VPN，没开通时断开，任何情况下不直连。
+	local same_exit = array()
+	for _, d in ipairs(M.SAME_EXIT_DOMAINS) do same_exit[#same_exit + 1] = d end
+	if mode == "vpn" then
+		route_rules[#route_rules + 1] = { domain_suffix = same_exit, action = "route", outbound = "vpn" }
+		dns_rules[#dns_rules + 1] = { domain_suffix = same_exit, action = "route", server = "remote" }
+	else
+		route_rules[#route_rules + 1] = { domain_suffix = same_exit, action = "reject" }
+		dns_rules[#dns_rules + 1] = { domain_suffix = same_exit, action = "reject" }
+	end
+	if #domains > 0 then
+		route_rules[#route_rules + 1] = { domain_suffix = domains, action = "route", outbound = "direct" }
+		dns_rules[#dns_rules + 1] = { domain_suffix = domains, action = "route", server = "local" }
 	end
 	-- 苹果、微软：海外开通时走 VPN（DNS 也经 VPN 查），没开通时断开；插在国内名单前面
 	local update_domains = array()

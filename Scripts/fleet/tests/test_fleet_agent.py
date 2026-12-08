@@ -354,6 +354,35 @@ class ProxyTests(unittest.TestCase):
         ip = next(r for r in rules if "149.154.160.0/20" in (r.get("ip_cidr") or []))
         self.assertEqual(ip["action"], "reject")
 
+    def test_same_exit_domains_locked_to_vpn(self):
+        """指定域名那组服务和关联的支付/风控/统计/验证码域名必须和主会话同一个出口：
+        显式走 VPN，排在下发的直连名单和国内名单前面；没开通时断开，绝不直连。"""
+        self.handle("active")
+        conf = self.h.proxy()
+        rules = conf["route"]["rules"]
+        se = next(r for r in rules if "claude.ai" in (r.get("domain_suffix") or []))
+        self.assertEqual((se["action"], se["outbound"]), ("route", "vpn"))
+        for d in ("anthropic.com", "claude.com", "claudeusercontent.com", "claude.app",
+                  "claudemcpcontent.com", "clau.de", "stripe.com", "stripe.network",
+                  "intercom.io", "intercomcdn.com", "statsigapi.net", "sentry.io",
+                  "datadoghq.com", "siftscience.com", "challenges.cloudflare.com",
+                  "cloudflarechallenge.com"):
+            self.assertIn(d, se["domain_suffix"])
+        # 后缀匹配覆盖子域（r.stripe.com、api-iam.intercom.io、us.sentry.io 等不用单独列）
+        self.assertNotIn("r.stripe.com", se["domain_suffix"])
+        direct = next(r for r in rules if r.get("domain_suffix") == ["hs.example.com"])
+        geo = next(i for i, r in enumerate(rules) if "rule_set" in r)
+        self.assertLess(rules.index(se), rules.index(direct))   # 直连名单带不走
+        self.assertLess(rules.index(se), geo)                   # 国内名单带不走
+        dr = conf["dns"]["rules"]
+        dse = next(r for r in dr if "claude.ai" in (r.get("domain_suffix") or []))
+        self.assertEqual(dse["server"], "remote")               # DNS 也经 VPN 查
+        # 没开通（到期等）：断开，不直连
+        self.handle("expired")
+        rules = self.h.proxy()["route"]["rules"]
+        se = next(r for r in rules if "claude.ai" in (r.get("domain_suffix") or []))
+        self.assertEqual(se["action"], "reject")
+
     def test_global_mode_sends_china_through_vpn_too(self):
         self.handle("active_global")
         conf = self.h.proxy()
