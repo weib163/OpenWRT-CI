@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.25"
+M.VERSION = "1.4.26"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -2230,8 +2230,87 @@ function M.track_health(now)
 	M.track_boot(now)
 	M.track_proxy(now)
 	M.traffic_sample(now)
+	pcall(M.meter, now)
 	local h = M.health_log(now)
 	if now - h.saved_at >= 600 and #recent(M.read_json(M.CRASH_PENDING), now) > 0 then M.save_health_log(h, now) end
+end
+
+-- ===== 海外流量计量（1.4.26）=====
+-- 以前“已用流量”只看面板的数：走闪盾固定出口的设备不经过面板的服务器，面板里一直是 0。
+-- 现在路由器自己数：和各个节点服务器之间来回的字节（就是经 VPN 的流量），只数不拦。
+-- 每分钟读一次计数器，把增量累加进 /tmp/fleet/vpn-bytes.json（重启清零）；同步时报“开机以来共多少 + 这次开机的记号”，
+-- 服务器按记号算增量，重启、计数器重建都不会多算少算（最多少算重启前没报上去的那几分钟）。
+M.METER_TABLE = "fleet-meter"
+M.METER_FILE = "/tmp/fleet/vpn-bytes.json"
+
+-- 代理配置里各节点服务器的 IPv4（域名的用国内 DNS 查一下），排好序
+function M.meter_addrs()
+	local ok, conf = pcall(json().parse, M.env.read(M.PROXY_FILE) or "")
+	if not ok or type(conf) ~= "table" or type(conf.outbounds) ~= "table" then return {} end
+	local seen, out = {}, {}
+	local function add(ip)
+		if M.is_ipv4(ip) and not seen[ip] and #out < 64 then seen[ip] = true; out[#out + 1] = ip end
+	end
+	for _, o in ipairs(conf.outbounds) do
+		local s = type(o) == "table" and o.type == "vless" and o.server
+		if type(s) == "string" then
+			if M.is_ipv4(s) then add(s)
+			elseif M.is_hostname(s) then
+				local txt = M.env.exec("nslookup " .. shell_quote(s) .. " " .. M.LOCAL_DNS[1] .. " 2>/dev/null")
+				local body = txt:match("Name:.*") or ""
+				for ip in body:gmatch("Address[^:]*:%s*(%d+%.%d+%.%d+%.%d+)") do add(ip) end
+			end
+		end
+	end
+	table.sort(out)
+	return out
+end
+
+local function meter_read(name)
+	return tonumber(M.env.exec("nft list counter inet " .. M.METER_TABLE .. " " .. name .. " 2>/dev/null"):match("bytes (%d+)"))
+end
+
+-- 每分钟：节点地址变了就重建计数表；读计数器，把增量累加起来
+function M.meter(now)
+	local st = M.read_json(M.METER_FILE)
+	if type(st) ~= "table" then st = {} end
+	local boot = now - (M.uptime() or 0)
+	-- 记号差 2 分钟以上才算换了一次开机（时钟校准会让它漂一点）
+	if not tonumber(st.boot) or math.abs(tonumber(st.boot) - boot) > 120 then
+		st = { boot = boot, total = 0, up = 0, down = 0, addrs = "" }
+	end
+	local addrs = M.meter_addrs()
+	if #addrs == 0 then
+		M.write_json(M.METER_FILE, st)
+		return st
+	end
+	local key = table.concat(addrs, ",")
+	local up, down = meter_read("up"), meter_read("down")
+	if up and down and key == st.addrs then
+		local d = 0
+		if up >= (tonumber(st.up) or 0) then d = d + up - (tonumber(st.up) or 0) else d = d + up end
+		if down >= (tonumber(st.down) or 0) then d = d + down - (tonumber(st.down) or 0) else d = d + down end
+		st.total = (tonumber(st.total) or 0) + d
+		st.up, st.down = up, down
+	else
+		-- 表不在（刚开机、防火墙重建过）或者节点地址变了：先把还读得到的数记上，再重建，计数从 0 开始
+		if up and down and st.addrs ~= "" then
+			if up >= (tonumber(st.up) or 0) then st.total = (tonumber(st.total) or 0) + up - (tonumber(st.up) or 0) end
+			if down >= (tonumber(st.down) or 0) then st.total = (tonumber(st.total) or 0) + down - (tonumber(st.down) or 0) end
+		end
+		M.env.run("nft -f - >/dev/null 2>&1 <<'EOF'\n"
+			.. "table inet " .. M.METER_TABLE .. "\n"
+			.. "delete table inet " .. M.METER_TABLE .. "\n"
+			.. "table inet " .. M.METER_TABLE .. " {\n"
+			.. "\tset nodes { type ipv4_addr; elements = { " .. table.concat(addrs, ", ") .. " } }\n"
+			.. "\tcounter up { }\n\tcounter down { }\n"
+			.. "\tchain out { type filter hook output priority 0; policy accept; ip daddr @nodes counter name up }\n"
+			.. "\tchain in { type filter hook input priority 0; policy accept; ip saddr @nodes counter name down }\n"
+			.. "}\nEOF")
+		st.up, st.down, st.addrs = 0, 0, key
+	end
+	M.write_json(M.METER_FILE, st)
+	return st
 end
 
 -- 同步时报的健康数据和升级后自检结果（拼在 /v1/config 的参数后面）
@@ -2246,6 +2325,11 @@ function M.health_query(build)
 	if mem then q = q .. "&mem=" .. mem end
 	local kbps = M.traffic_kbps(M.read_json(M.TRAFFIC_FILE) or {}, now, 600)
 	if kbps then q = q .. "&kbps=" .. kbps end
+	-- 海外流量：这次开机以来经 VPN 共多少字节，和这次开机的记号
+	local vm = M.read_json(M.METER_FILE)
+	if type(vm) == "table" and tonumber(vm.total) and tonumber(vm.boot) and vm.addrs and vm.addrs ~= "" then
+		q = q .. "&vb=" .. string.format("%.0f", tonumber(vm.total)) .. "," .. string.format("%.0f", tonumber(vm.boot))
+	end
 	-- 开机自检自愈（1.4.20）：有修过或者还不行的项才报（这次开机一直报）
 	local bc = M.read_json(M.BOOT_CHECK_FILE)
 	if bc and tonumber(bc.at) and (#(bc.fixed or {}) > 0 or #(bc.fail or {}) > 0) then
@@ -2761,6 +2845,11 @@ function M.diagnose()
 		tostring(state.status or "-"), tostring(state.chain or "-"), running("sing-box") and "在运行" or "没运行",
 		M.env.exec("nft list table inet sing-box >/dev/null 2>&1 && echo ok"):match("ok") and "在" or "没了",
 		pip or "查不到", lat_txt, gtxt))
+	local vm = M.read_json(M.METER_FILE)
+	add("海外流量计量", (type(vm) == "table" and vm.addrs and vm.addrs ~= "")
+		and string.format("这次开机以来经 VPN 共 %.1f MB；在数的节点地址 %s；计数表 %s", (tonumber(vm.total) or 0) / 1048576,
+			tostring(vm.addrs), M.env.exec("nft list table inet " .. M.METER_TABLE .. " >/dev/null 2>&1 && echo ok"):match("ok") and "在" or "没了")
+		or "还没开始数（没有代理配置，或者刚开机）")
 	add("最近日志：fleet-agent", sh("logread -e fleet-agent | grep -v 'crond\\['", 40))
 	add("最近日志：sing-box", sh("logread -e sing-box", 40))
 	add("内核", sh("dmesg", 20))

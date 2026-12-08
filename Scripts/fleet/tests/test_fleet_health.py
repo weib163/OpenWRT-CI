@@ -123,6 +123,85 @@ class TrafficTests(Base):
         self.assertEqual((q["up"], q["mem"], q["rb"], q["sc"]), ("86400", "210", "0", "0"))
 
 
+class VpnMeterTests(Base):
+    """1.4.26：路由器自己数经 VPN 的流量（和节点服务器之间来回的字节），报给服务器算“已用流量”。"""
+
+    PROXY = {"outbounds": [{"type": "direct", "tag": "direct"},
+                           {"type": "vless", "tag": "node_1", "server": "216.36.85.10", "server_port": 443},
+                           {"type": "vless", "tag": "node_2", "server": "n2.example.com", "server_port": 443},
+                           {"type": "selector", "tag": "vpn", "outbounds": ["node_1", "node_2"]}]}
+
+    def setUp(self):
+        super().setUp()
+        self.h.files["/etc/fleet/proxy.json"] = json.dumps(self.PROXY)
+        self.h.exec_map["nslookup 'n2.example.com'"] = "Server: 223.5.5.5\nAddress: 223.5.5.5:53\n\nName: n2.example.com\nAddress: 198.51.100.7\n"
+        self.up = self.down = None
+        self.h.exec_map["nft list counter inet fleet-meter up"] = lambda c: "" if self.up is None else "counter up { packets 9 bytes %d }" % self.up
+        self.h.exec_map["nft list counter inet fleet-meter down"] = lambda c: "" if self.down is None else "counter down { packets 9 bytes %d }" % self.down
+        self.t0 = self.h.now
+
+    def tick(self, up=None, down=None, secs=60):
+        self.h.now += secs
+        self.h.files["/proc/uptime"] = "%d.00 1.00\n" % (86400 + self.h.now - self.t0)
+        self.up, self.down = up, down
+        self.health()
+        return self.json_file("/tmp/fleet/vpn-bytes.json")
+
+    def test_counts_bytes_to_and_from_the_node_servers(self):
+        st = self.tick()  # 第一次：表还没有，建表
+        rules = [c for c in self.h.commands if "table inet fleet-meter {" in c]
+        self.assertEqual(len(rules), 1)
+        self.assertIn("elements = { 198.51.100.7, 216.36.85.10 }", rules[0])  # 域名的节点查成地址
+        self.assertIn("hook output priority 0; policy accept; ip daddr @nodes counter name up", rules[0])
+        self.assertIn("hook input priority 0; policy accept; ip saddr @nodes counter name down", rules[0])
+        self.assertNotIn("drop", rules[0])  # 只数不拦
+        self.assertEqual(st["total"], 0)
+        st = self.tick(up=1000, down=50_000)
+        self.assertEqual(st["total"], 51_000)
+        st = self.tick(up=3000, down=6_000_000_000)  # 几个 G 也不走样
+        self.assertEqual(st["total"], 6_000_003_000)
+        self.assertEqual(len([c for c in self.h.commands if "table inet fleet-meter {" in c]), 1)  # 地址没变不重建
+        self.h.main("--now")
+        total, boot = self.query()["vb"].split(",")
+        self.assertEqual(int(total), 6_000_003_000)
+        self.assertAlmostEqual(int(boot), self.t0 - 86400, delta=5)
+
+    def test_table_rebuilt_or_counter_reset_does_not_lose_or_double_count(self):
+        self.tick()
+        self.tick(up=100, down=900)
+        st = self.tick()  # 防火墙重建过，表没了：重建，以前数到的留着
+        self.assertEqual(st["total"], 1000)
+        self.assertEqual(len([c for c in self.h.commands if "table inet fleet-meter {" in c]), 2)
+        st = self.tick(up=10, down=20)
+        self.assertEqual(st["total"], 1030)
+        # 换了节点：把还读得到的记上，再按新地址重建
+        self.h.files["/etc/fleet/proxy.json"] = json.dumps({"outbounds": [{"type": "vless", "server": "203.0.113.9"}]})
+        st = self.tick(up=15, down=40)
+        self.assertEqual(st["total"], 1055)
+        self.assertIn("elements = { 203.0.113.9 }", [c for c in self.h.commands if "table inet fleet-meter {" in c][-1])
+        st = self.tick(up=5, down=5)
+        self.assertEqual(st["total"], 1065)
+
+    def test_reboot_starts_a_new_count_with_a_new_mark(self):
+        self.tick()
+        self.tick(up=500, down=500)
+        self.h.now += 600
+        self.h.files["/proc/uptime"] = "30.00 1.00\n"  # 重启了：/tmp 也清了
+        del self.h.files["/tmp/fleet/vpn-bytes.json"]
+        self.up = self.down = None
+        self.health()
+        st = self.json_file("/tmp/fleet/vpn-bytes.json")
+        self.assertEqual(st["total"], 0)
+        self.assertAlmostEqual(st["boot"], self.h.now - 30, delta=2)
+
+    def test_no_proxy_config_reports_nothing(self):
+        del self.h.files["/etc/fleet/proxy.json"]
+        self.tick()
+        self.h.main("--now")
+        self.assertNotIn("vb", self.query())
+        self.assertFalse([c for c in self.h.commands if "table inet fleet-meter {" in c])
+
+
 class BootAndCrashTests(Base):
     def boot(self, bid, uptime=60):
         self.h.files["/proc/sys/kernel/random/boot_id"] = bid + "\n"
