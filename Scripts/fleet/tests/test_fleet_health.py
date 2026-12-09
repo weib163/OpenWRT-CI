@@ -197,6 +197,48 @@ class VpnMeterTests(Base):
         self.assertEqual(st["total"], 0)
         self.assertAlmostEqual(st["boot"], self.h.now - 30, delta=2)
 
+    def conns(self, *rows):
+        """sing-box 统计接口回的连接表：(编号, 域名, 走的线, 上传, 下载)"""
+        body = json.dumps({"downloadTotal": 1, "uploadTotal": 1, "connections": [
+            {"id": i, "metadata": {"host": host, "destinationIP": "1.2.3.4"}, "chains": chains, "upload": up, "download": down, "rule": "x"}
+            for i, host, chains, up, down in rows]})
+        old = [(k, v) for k, v in self.h.exec_map.items() if "7892/connections" not in k]
+        self.h.exec_map.clear()
+        self.h.exec_map.update([("http://127.0.0.1:7892/connections", body)] + old)
+
+    def test_overseas_traffic_by_category_and_lan_total(self):
+        """1.4.29：海外流量按大类汇总（只记大类的总量），家里一共用了多少也报上去（和海外一减就是国内）。"""
+        self.h.files["/proc/net/dev"] = "Inter-|   Receive\n face |bytes\n br-lan: 1000 1 0 0 0 0 0 0 2000 1 0 0 0 0 0 0\n"
+        self.conns(("a", "rr3.googlevideo.com", ["node_1", "vpn"], 100, 9000),
+                   ("b", "www.baidu.com", ["direct"], 50, 500),          # 国内直连：不进海外的大类
+                   ("c", "chatgpt.com", ["node_1", "vpn"], 10, 90),
+                   ("d", "", ["node_1", "vpn"], 5, 5))                    # 没域名的（比如 Telegram 直接连地址）：其他
+        st = self.tick(up=10, down=20)
+        self.assertEqual(st["cats"], {"video": 9100, "ai": 100, "other": 10})
+        self.assertNotIn("googlevideo", json.dumps(st))  # 域名不落盘
+        self.h.files["/proc/net/dev"] = "Inter-|   Receive\n face |bytes\n br-lan: 4000 1 0 0 0 0 0 0 9000 1 0 0 0 0 0 0\n"
+        self.conns(("a", "rr3.googlevideo.com", ["node_1", "vpn"], 150, 19000),   # 接着传：只加新增的
+                   ("e", "scontent.cdninstagram.com", ["node_2", "vpn"], 1, 999))
+        st = self.tick(up=30, down=40)
+        self.assertEqual(st["cats"], {"video": 19150, "ai": 100, "other": 10, "social": 1000})
+        self.assertEqual(st["lan"], 10000)   # 第一次只记起点
+        self.h.main("--now")
+        q = self.query()
+        self.assertEqual(q["lb"], "10000")
+        self.assertEqual(q["vc"], "video:19150,social:1000,ai:100,other:10")
+        # 接口没开、回的不是连接表：不出错，也不乱加
+        self.conns()
+        self.h.exec_map["http://127.0.0.1:7892/connections"] = "not json"
+        st2 = self.tick(up=30, down=40)
+        self.assertEqual(st2["cats"], st["cats"])
+
+    def test_category_of_host(self):
+        cat = self.h.M.cat_of
+        for host, want in (("www.youtube.com", "video"), ("YouTube.com", "video"), ("notyoutube.com", "other"), ("api.openai.com", "ai"),
+                           ("gemini.google.com", "ai"), ("www.google.com", "google"), ("x.com", "social"), ("wx.com", "other"),
+                           ("www.amazon.com", "shop"), ("github.com", "work"), ("", "other"), (None, "other")):
+            self.assertEqual(cat(host), want, host)
+
     @unittest.skipUnless(shutil.which("nft"), "这台机器没有 nft")
     def test_rules_are_accepted_by_real_nft(self):
         """1.4.26、1.4.27 的计数规则写法不对，nft 不认，表一直建不起来，流量永远是 0，可假的 nft 测不出来。

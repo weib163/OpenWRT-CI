@@ -128,6 +128,13 @@ def main():
     h = AgentHarness()
     h.main("--proxy-init")
     configs["first_boot"] = h.files["/etc/fleet/proxy.json"]
+    # 1.4.29：带统计接口的那份（按大类统计流量要用）。CI 里编的 sing-box 带 with_clash_api，这份必须过
+    h = AgentHarness()
+    h.exec_map["sing-box version"] = "sing-box version 1.14.4\n\nTags: with_gvisor,with_clash_api,with_utls\n"
+    h.handle(fixtures["active"])
+    configs["active_stats"] = h.files["/etc/fleet/proxy.json"]
+    if "clash_api" not in configs["active_stats"]:
+        raise SystemExit("带统计接口的那份配置里没有 clash_api")
 
     failed = []
     for case, text in configs.items():

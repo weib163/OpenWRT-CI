@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.28"
+M.VERSION = "1.4.29"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -824,7 +824,7 @@ function M.proxy_config(cfg, rules)
 		if cfg.udp == false then route_rules[#route_rules + 1] = { network = array({ "udp" }), action = "reject" } end
 	end
 
-	return {
+	local conf = {
 		log = { level = "warn", timestamp = false },
 		dns = { servers = dns_servers, rules = dns_rules, final = dns_final, strategy = "ipv4_only" },
 		inbounds = inbounds,
@@ -832,6 +832,18 @@ function M.proxy_config(cfg, rules)
 		route = { rules = route_rules, rule_set = rule_set, final = final, auto_detect_interface = true,
 			default_domain_resolver = { server = "local", strategy = "ipv4_only" } },
 	}
+	-- 流量按大类统计（1.4.29）要用 sing-box 的统计接口：只在本机开，而且只在这个 sing-box 带了这个功能时才写，
+	-- 不然配置检查过不了，以后的配置就都换不上去了
+	if mode == "vpn" and M.stats_ok() then
+		conf.experimental = { clash_api = { external_controller = M.STATS_ADDR } }
+	end
+	return conf
+end
+
+-- sing-box 的统计接口（clash_api）：只听本机，家里的设备连不到
+M.STATS_ADDR = "127.0.0.1:7892"
+function M.stats_ok()
+	return M.env.exec("sing-box version 2>/dev/null"):find("with_clash_api", 1, true) ~= nil
 end
 
 function M.rules_ok()
@@ -1261,6 +1273,7 @@ end
 -- 所以只要是“只管高频段”的天线、信道是自动或者落在 100-144，就固定成 149（中国、美国都能用）。
 -- 你手动设成 149-165 里的别的信道不动。返回 changed
 M.HIGH_FIVE_CHANNEL = "149"
+M.FULL_FIVE_CHANNELS = "36 40 44 48 149 153 157 161"
 function M.wifi_fix_high_channel(c)
 	local changed = false
 	c:foreach("wireless", "wifi-device", function(d)
@@ -1268,8 +1281,24 @@ function M.wifi_fix_high_channel(c)
 		local band = d.band or ""
 		if band ~= "5g" and not tostring(d.hwmode or ""):match("a") then return end
 		local hw = five_hw(dev)
-		if not hw or hw[1] < 5500 then return end -- 只管“只有高频段”的天线
+		if not hw then return end
 		local ch = tonumber(d.channel)
+		if hw[1] < 5500 then
+			-- 亚瑟（1.4.29）：只有一个 5G，硬件从 5180 管到 5825。信道“自动”时可能选到 52-144：
+			-- 52-64 开机要先等一分钟查雷达，100-144 国内手机不扫，带设备码的那个 5G 就时有时无、搜不到。
+			-- 还是让它自动挑，但只在两头不用查雷达、中国美国都能用的信道里挑。
+			-- 雅典娜的 5.2G 天线（只到 5320 左右）不在这里：它没有高段可挑，保持原样。
+			if hw[2] < 5745 then return end
+			if ch and ((ch >= 36 and ch <= 48) or (ch >= 149 and ch <= 165)) then return end
+			if not ch and d.channels == M.FULL_FIVE_CHANNELS then return end
+			c:set("wireless", dev, "channel", "auto")
+			c:set("wireless", dev, "channels", M.FULL_FIVE_CHANNELS)
+			M.env.log(string.format("%s 的信道从 %s 改成只在 %s 里自动挑（52-144 要等雷达检测，或者国内手机搜不到）",
+				dev, tostring(d.channel or "自动"), M.FULL_FIVE_CHANNELS))
+			changed = true
+			return
+		end
+		-- 下面只管“只有高频段”的天线（雅典娜的 5.8G）
 		if ch and ch >= 149 and ch <= 165 then return end
 		c:set("wireless", dev, "channel", M.HIGH_FIVE_CHANNEL)
 		c:delete("wireless", dev, "channels")
@@ -2314,6 +2343,72 @@ local function meter_read(name)
 	return tonumber(M.env.exec("nft list counter inet " .. M.METER_TABLE .. " " .. name .. " 2>/dev/null"):match("bytes (%d+)"))
 end
 
+-- 海外流量按大类分（1.4.29）：只分大类、只记总量，不记具体哪个网站，也不记是家里哪台设备。
+-- 路由器每分钟看一眼 sing-box 里现在有哪些连接、各传了多少，按域名归到大类里累加；连接表只留“编号 → 已经算过多少”，放内存盘。
+M.CATS = {
+	{ "video", { "youtube.com", "googlevideo.com", "ytimg.com", "youtu.be", "netflix.com", "nflxvideo.net", "nflximg.net", "tiktok.com",
+		"tiktokv.com", "tiktokcdn.com", "tiktokcdn-us.com", "ttwstatic.com", "twitch.tv", "ttvnw.net", "disneyplus.com", "bamgrid.com",
+		"hulu.com", "primevideo.com", "aiv-cdn.net", "vimeo.com", "vimeocdn.com", "spotify.com", "scdn.co" } },
+	{ "social", { "facebook.com", "fbcdn.net", "fb.com", "messenger.com", "instagram.com", "cdninstagram.com", "threads.net", "whatsapp.com",
+		"whatsapp.net", "x.com", "twitter.com", "twimg.com", "t.co", "telegram.org", "t.me", "discord.com", "discordapp.com", "discord.gg",
+		"discordapp.net", "reddit.com", "redd.it", "redditmedia.com", "redditstatic.com", "linkedin.com", "licdn.com", "snapchat.com",
+		"pinterest.com", "pinimg.com", "line.me" } },
+	{ "ai", { "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "anthropic.com", "claude.ai", "claude.com",
+		"gemini.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "perplexity.ai", "midjourney.com", "x.ai",
+		"grok.com", "huggingface.co", "hf.co", "cursor.sh", "cursor.com", "poe.com", "copilot.microsoft.com" } },
+	{ "shop", { "amazon.com", "media-amazon.com", "ssl-images-amazon.com", "ebay.com", "ebayimg.com", "shopify.com", "myshopify.com",
+		"etsy.com", "etsystatic.com", "walmart.com", "walmartimages.com", "aliexpress.com", "alibaba.com", "temu.com", "shein.com",
+		"paypal.com", "paypalobjects.com", "stripe.com" } },
+	{ "google", { "google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "gmail.com", "ggpht.com", "google.com.hk",
+		"googletagmanager.com", "google-analytics.com", "doubleclick.net", "gvt1.com", "gvt2.com" } },
+	{ "work", { "apple.com", "icloud.com", "mzstatic.com", "cdn-apple.com", "microsoft.com", "live.com", "office.com", "office.net",
+		"office365.com", "windows.net", "windows.com", "microsoftonline.com", "sharepoint.com", "github.com", "githubusercontent.com",
+		"githubassets.com", "zoom.us", "slack.com", "slack-edge.com", "notion.so", "dropbox.com", "dropboxstatic.com", "cloudflare.com" } },
+}
+function M.cat_of(host)
+	host = type(host) == "string" and host:lower() or ""
+	if host == "" then return "other" end
+	for _, c in ipairs(M.CATS) do
+		for _, d in ipairs(c[2]) do
+			if host == d or host:sub(-#d - 1) == "." .. d then return c[1] end
+		end
+	end
+	return "other"
+end
+
+-- 看一眼 sing-box 的连接表，把这一分钟新传的量按大类加到 st.cats 里。接口没开、读不到就什么都不做
+function M.meter_cats(st)
+	local txt = M.env.exec("curl -s -m 3 http://" .. M.STATS_ADDR .. "/connections 2>/dev/null")
+	if txt == "" then return end
+	local ok, j = pcall(json().parse, txt)
+	if not ok or type(j) ~= "table" or type(j.connections) ~= "table" then return end
+	local prev = type(st.conns) == "table" and st.conns or {}
+	local cats = type(st.cats) == "table" and st.cats or {}
+	local cur, n = {}, 0
+	for _, c in ipairs(j.connections) do
+		local id = type(c) == "table" and type(c.id) == "string" and c.id or nil
+		if id and n < 3000 then
+			n = n + 1
+			local total = (tonumber(c.upload) or 0) + (tonumber(c.download) or 0)
+			local d = total - (tonumber(prev[id]) or 0)
+			if d < 0 then d = total end
+			cur[id] = total
+			-- 走的哪条线：chains 里只有 direct 的是国内直连，不算进海外的大类
+			local overseas = false
+			if type(c.chains) == "table" then
+				for _, tag in ipairs(c.chains) do
+					if tag ~= "direct" and tag ~= "block" and tag ~= "dns-out" then overseas = true end
+				end
+			end
+			if overseas and d > 0 then
+				local cat = M.cat_of(type(c.metadata) == "table" and c.metadata.host or "")
+				cats[cat] = (tonumber(cats[cat]) or 0) + d
+			end
+		end
+	end
+	st.conns, st.cats = cur, cats
+end
+
 -- 计数表的规则（nft 的写法：一条规则占一行，不能和右括号挤在同一行。1.4.26、1.4.27 就是挤在一行，
 -- 表一直建不起来，数出来永远是 0）。测试里拿真的 nft 检查这段。
 function M.meter_rules(addrs)
@@ -2351,6 +2446,14 @@ function M.meter(now)
 	if not tonumber(st.boot) or math.abs(tonumber(st.boot) - boot) > 120 then
 		st = { boot = boot, total = 0, up = 0, down = 0, addrs = "" }
 	end
+	-- 家里一共用了多少（国内加海外）：br-lan 上的总量，和海外那份一减就是国内的
+	local lan = (M.traffic_counters() or {}).lan
+	if lan then
+		local last = tonumber(st.lan_last)
+		if last and lan >= last then st.lan = (tonumber(st.lan) or 0) + lan - last end
+		st.lan_last = lan
+	end
+	pcall(M.meter_cats, st)
 	local addrs = M.meter_addrs()
 	if #addrs == 0 then
 		M.write_json(M.METER_FILE, st)
@@ -2393,6 +2496,15 @@ function M.health_query(build)
 	local vm = M.read_json(M.METER_FILE)
 	if type(vm) == "table" and tonumber(vm.total) and tonumber(vm.boot) and vm.addrs and vm.addrs ~= "" then
 		q = q .. "&vb=" .. string.format("%.0f", tonumber(vm.total)) .. "," .. string.format("%.0f", tonumber(vm.boot))
+		-- 家里一共用的量，和海外流量按大类分的量（都是这次开机以来的）
+		if tonumber(vm.lan) then q = q .. "&lb=" .. string.format("%.0f", tonumber(vm.lan)) end
+		if type(vm.cats) == "table" then
+			local parts = {}
+			for _, c in ipairs({ "video", "social", "ai", "shop", "google", "work", "other" }) do
+				if tonumber(vm.cats[c]) and tonumber(vm.cats[c]) > 0 then parts[#parts + 1] = c .. ":" .. string.format("%.0f", tonumber(vm.cats[c])) end
+			end
+			if #parts > 0 then q = q .. "&vc=" .. table.concat(parts, ",") end
+		end
 	end
 	-- 开机自检自愈（1.4.20）：有修过或者还不行的项才报（这次开机一直报）
 	local bc = M.read_json(M.BOOT_CHECK_FILE)
@@ -2914,6 +3026,17 @@ function M.diagnose()
 		and string.format("这次开机以来经 VPN 共 %.1f MB；在数的节点地址 %s；计数表 %s", (tonumber(vm.total) or 0) / 1048576,
 			tostring(vm.addrs), M.env.exec("nft list table inet " .. M.METER_TABLE .. " >/dev/null 2>&1 && echo ok"):match("ok") and "在" or "没了")
 		or "还没开始数（没有代理配置，或者刚开机）")
+	do
+		local parts = {}
+		if type(vm) == "table" and type(vm.cats) == "table" then
+			for _, c in ipairs({ "video", "social", "ai", "shop", "google", "work", "other" }) do
+				if tonumber(vm.cats[c]) then parts[#parts + 1] = string.format("%s %.1f MB", c, tonumber(vm.cats[c]) / 1048576) end
+			end
+		end
+		add("流量去向", string.format("统计接口：%s；这次开机以来家里一共 %.1f MB；海外按大类：%s",
+			M.stats_ok() and "这个 sing-box 带" or "这个 sing-box 没带（只能分国内海外，分不了大类）",
+			(type(vm) == "table" and tonumber(vm.lan) or 0) / 1048576, #parts > 0 and table.concat(parts, "，") or "还没有"))
+	end
 	add("最近日志：fleet-agent", sh("logread -e fleet-agent | grep -v 'crond\\['", 40))
 	add("最近日志：sing-box", sh("logread -e sing-box", 40))
 	add("内核", sh("dmesg", 20))

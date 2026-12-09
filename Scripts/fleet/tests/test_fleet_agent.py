@@ -245,6 +245,16 @@ class ProxyTests(unittest.TestCase):
             for d in hosts:
                 self.assertNotIn(d, r.get("domain_suffix", []))
 
+    def test_no_stats_interface_without_the_feature(self):
+        self.handle("active")
+        self.assertNotIn("experimental", self.h.proxy())
+
+    def test_stats_interface_only_when_sing_box_has_it(self):
+        """1.4.29：按大类统计流量要开 sing-box 的统计接口（只听本机）。这个 sing-box 没带这个功能就不写，不然配置检查过不了。"""
+        self.h.exec_map["sing-box version"] = "sing-box version 1.14.4\n\nEnvironment: go1.25 linux/arm64\nTags: with_gvisor,with_quic,with_clash_api,with_utls\n"
+        self.handle("active")
+        self.assertEqual(self.h.proxy()["experimental"], {"clash_api": {"external_controller": "127.0.0.1:7892"}})
+
     def test_probe_port_always_uses_vpn(self):
         """本机的检测口（查出口 IP、测海外延迟）一律走 VPN，排在所有直连规则前面。
         以前它也照国内名单分流：诊断里拿 www.gstatic.com 测“海外”，这个域名在国内名单里（谷歌在国内有服务器），
@@ -921,6 +931,49 @@ class WifiTests(unittest.TestCase):
         c.commit(c, "wireless")
         self.h.main("--health")
         self.assertEqual(self.h.uci_section("wireless", "radio0")["channel"], "149")
+
+    def test_arthur_single_five_auto_channel_stays_in_safe_channels(self):
+        """1.4.29 亚瑟（RE-SS-01）：两个无线，5G 只有一个（测试里是 radio1），硬件 5180-5825，它带设备码。
+        信道自动时会选到 52-144（等雷达、国内手机搜不到）：改成只在 36-48、149-161 里自动挑。名字不变。"""
+        c = self.h.cursor
+        c.set(c, "wireless", "radio1", "channel", "auto")
+        c.commit(c, "wireless")
+        self.hw("radio1", "phy1", [(5180, False), (5320, False), (5500, False), (5745, False), (5825, False)])
+        self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
+        self.h.set_uci("fleet", "main", "wifi", "default")
+        self.h.main("--health")
+        r0 = self.h.uci_section("wireless", "radio1")
+        self.assertEqual((r0["channel"], r0["channels"]), ("auto", "36 40 44 48 149 153 157 161"))
+        self.assertEqual(sorted(s["ssid"] for s in self.ifaces()), ["Orbyn-2.4G", "Orbyn-4D5E6F"])
+        n = self.h.wifi_reloads
+        self.h.main("--health")
+        self.assertEqual(self.h.wifi_reloads, n)   # 改好了不再动
+        # 手动定在两头的信道不动；定在中间那段的改回来
+        for ch, keep in (("44", True), ("157", True), ("100", False), ("60", False)):
+            c.set(c, "wireless", "radio1", "channel", ch)
+            c.delete(c, "wireless", "radio1", "channels")
+            c.commit(c, "wireless")
+            self.h.main("--health")
+            self.assertEqual(self.h.uci_section("wireless", "radio1")["channel"], ch if keep else "auto", ch)
+
+    def test_athena_channels_unchanged_by_arthur_rule(self):
+        """雅典娜（RE-CS-02）：三个无线。5.8G 天线（5500-5845）固定 149、带设备码；5.2G 天线（5180-5320）信道不动、叫 前缀-5.2G；
+        2.4G 叫 前缀-2.4G。给亚瑟加的规则不能碰到它。"""
+        self.triband(["5.8G", "2.4G", "5.2G"])
+        c = self.h.cursor
+        c.set(c, "wireless", "radio0", "channel", "auto")
+        c.set(c, "wireless", "radio2", "channel", "auto")
+        c.commit(c, "wireless")
+        self.hw("radio0", "phy0", [(5500, False), (5745, False), (5845, False)])
+        self.hw("radio2", "phy2", [(5180, False), (5320, False)])
+        self.h.files["/etc/fleet/wifi-prefix"] = "Orbyn\n"
+        self.h.set_uci("fleet", "main", "wifi", "default")
+        self.h.main("--health")
+        r0, r2 = self.h.uci_section("wireless", "radio0"), self.h.uci_section("wireless", "radio2")
+        self.assertEqual((r0["channel"], r0.get("channels")), ("149", None))
+        self.assertEqual((r2["channel"], r2.get("channels")), ("auto", None))
+        names = {k: v[0] for k, v in self.names().items()}
+        self.assertEqual(names, {"radio0": "Orbyn-4D5E6F", "radio1": "Orbyn-2.4G", "radio2": "Orbyn-5.2G"})
 
     def test_athena_no_hardware_info_still_one_code(self):
         """读不到硬件、两个 5G 信道又都是 36：至少留一个带设备码，不能两个都叫 5.2G。"""

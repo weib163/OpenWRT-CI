@@ -83,5 +83,5 @@ jobs:
           echo "sing-box 锁定版本：$VER（$COMMIT）"
           git clone -q --depth 1 --branch "v$VER" https://github.com/SagerNet/sing-box /tmp/sing-box
           test "$(git -C /tmp/sing-box rev-parse HEAD)" = "$COMMIT" || { echo "::error::v$VER 指向的提交变了"; exit 1; }
-          (cd /tmp/sing-box && go build -tags with_utls,with_gvisor -o /tmp/sb ./cmd/sing-box)
+          (cd /tmp/sing-box && go build -tags with_utls,with_gvisor,with_clash_api -o /tmp/sb ./cmd/sing-box)
           python3 Scripts/fleet/tests/check_configs.py /tmp/sb
