@@ -715,7 +715,20 @@ function M.probe(req)
 		end
 		return 404, { error = "not_found" }
 	end
-	if agent.portal_due(req.remote) then
+	-- Windows 的探测分两步（1.4.30）：系统先悄悄取 /connecttest.txt，被我们 302 以后，它再打开浏览器去
+	-- www.msftconnecttest.com/redirect。第一步已经记了“弹过”，第二步要是照旧回成功响应，用户看到的就是
+	-- 一页“Microsoft Connect Test”。浏览器来的这一步一律带去检测页。
+	-- 认法：路径是 /redirect；拿不到路径时看是不是系统探测自己的名字（Microsoft NCSI）。
+	local browser = false
+	if status == 200 and body == "Microsoft Connect Test\n" then
+		local uri = type(req.uri) == "string" and req.uri or nil
+		if uri and not uri:match("^/cgi%-bin/") then
+			browser = uri:lower():match("^/redirect") ~= nil
+		elseif type(req.ua) == "string" and req.ua ~= "" then
+			browser = req.ua:find("Microsoft NCSI", 1, true) == nil
+		end
+	end
+	if browser or agent.portal_due(req.remote) then
 		agent.record_portal(req.remote, "shown")
 		local lan = M.lan_ip(agent.env.cursor())
 		local loc = lan and ("http://" .. lan .. "/portal.html") or "/portal.html"
@@ -760,6 +773,8 @@ function M.cgi()
 		length = tonumber(env("CONTENT_LENGTH") or ""),
 		auth = env("HTTP_AUTHORIZATION"),
 		remote = env("REMOTE_ADDR"),
+		uri = env("REQUEST_URI"),
+		ua = env("HTTP_USER_AGENT"),
 	}
 	local ctype = req.content_type:lower():match("^([^;%s]+)") or ""
 	if req.method == "POST" and ctype == "application/json" then

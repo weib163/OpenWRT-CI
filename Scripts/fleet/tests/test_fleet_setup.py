@@ -278,9 +278,13 @@ class PortalActionTests(unittest.TestCase):
         self.h.a.files["/proc/net/arp"] = self.ARP
         self.h.a.files["/tmp/dhcp.leases"] = self.LEASES
 
-    def probe(self, host="captive.apple.com", remote="192.168.10.50", method="GET"):
+    def probe(self, host="captive.apple.com", remote="192.168.10.50", method="GET", uri=None, ua=None):
         h = self.h
         req = {"method": method, "action": "probe", "host": host, "remote": remote}
+        if uri is not None:
+            req["uri"] = uri
+        if ua is not None:
+            req["ua"] = ua
         r = h.S.handle(h.a.to_lua(req))
         if not isinstance(r, tuple):
             return r, None, None
@@ -305,6 +309,29 @@ class PortalActionTests(unittest.TestCase):
         self.assertEqual((code, raw["body"]), (200, "Microsoft Connect Test\n"))
         code, _, raw = self.probe("detectportal.firefox.com")
         self.assertEqual((code, raw["body"]), (200, "success\n"))
+
+    def test_windows_browser_step_goes_to_portal_not_plain_text(self):
+        """1.4.30：Windows 连上 WiFi，系统先取 /connecttest.txt（被 302，记一次弹出），再打开浏览器去 /redirect。
+        第二步不能回一页“Microsoft Connect Test”，要带去检测页。之后系统自己的探测照旧回成功，不反复弹。"""
+        ncsi = "Microsoft NCSI"
+        chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"
+        code, _, raw = self.probe("www.msftconnecttest.com", uri="/connecttest.txt", ua=ncsi)
+        self.assertEqual(code, 302)
+        code, _, raw = self.probe("www.msftconnecttest.com", uri="/redirect", ua=chrome)
+        self.assertEqual((code, raw["location"]), (302, "http://192.168.10.1/portal.html"))
+        code, _, raw = self.probe("www.msftconnecttest.com", uri="/connecttest.txt", ua=ncsi)
+        self.assertEqual((code, raw["body"]), (200, "Microsoft Connect Test\n"))
+        # 别的程序也会取 connecttest.txt 看有没有网：不是 /redirect 就照旧回成功
+        code, _, raw = self.probe("www.msftconnecttest.com", uri="/connecttest.txt", ua=chrome)
+        self.assertEqual(code, 200)
+        # 路由器没给路径（或给的是内部转发的地址）：看名字，系统探测回成功，浏览器带去检测页
+        self.assertEqual(self.probe("www.msftconnecttest.com", ua=ncsi)[0], 200)
+        self.assertEqual(self.probe("www.msftconnecttest.com", uri="/cgi-bin/api?a=probe", ua=ncsi)[0], 200)
+        self.assertEqual(self.probe("www.msftconnecttest.com", uri="/cgi-bin/api?a=probe", ua=chrome)[0], 302)
+        self.assertEqual(self.probe("www.msftconnecttest.com")[0], 200)   # 什么都没有：照旧
+        # 苹果、安卓不受影响
+        self.assertEqual(self.probe("captive.apple.com", uri="/hotspot-detect.html", ua=chrome)[0], 200)
+        self.assertEqual(self.probe("connectivitycheck.gstatic.com", uri="/redirect", ua=chrome)[0], 204)
 
     def test_probe_rejects_non_probe_and_non_get(self):
         code, res, raw = self.probe("example.com")
