@@ -704,6 +704,7 @@ local REASONS = { [200] = "OK", [204] = "No Content", [302] = "Found", [400] = "
 -- 连通性探测（uhttpd 的 404 处理把探测请求送到这里）：
 -- 该弹检测页就 302 到检测页（同时记一次弹出）；否则回探测本来要的成功响应。
 -- 返回 code, body, raw：raw 有值时 cgi() 用 respond_raw 回非 JSON 响应。
+M.PORTAL_WINDOW = 120 -- 弹出以后这么多秒内，小窗口来取页面都带去检测页
 function M.probe(req)
 	local status, ctype, body = agent.probe_response(req.host)
 	if not status then
@@ -727,6 +728,16 @@ function M.probe(req)
 		elseif type(req.ua) == "string" and req.ua ~= "" then
 			browser = req.ua:find("Microsoft NCSI", 1, true) == nil
 		end
+	end
+	-- 苹果（Mac、iPhone、iPad）和安卓也是两步，而且两步取的是同一个地址：系统探测被 302 → 弹出小窗口，
+	-- 小窗口自己再取一遍。第二遍要是回“Success”，小窗口就是一页 Success 或者一闪就关。
+	-- 认法：刚弹过（两分钟内），来的又不是系统探测自己（苹果的探测叫 CaptiveNetworkSupport；安卓小窗口的名字里带 Android）。
+	-- 系统探测自己接着来问，照旧回成功：小窗口右上角才会变成“完成”。
+	if not browser and type(req.ua) == "string" and req.ua ~= "" then
+		local kind = agent.PROBE_HOSTS[(tostring(req.host or ""):lower():match("^([^:]+)") or "")]
+		local window = (kind == "apple" and req.ua:find("CaptiveNetworkSupport", 1, true) == nil and req.ua:find("Mozilla", 1, true) ~= nil)
+			or (kind == "android" and req.ua:find("Android", 1, true) ~= nil)
+		if window and agent.portal_recent(req.remote, M.PORTAL_WINDOW) then browser = true end
 	end
 	if browser or agent.portal_due(req.remote) then
 		agent.record_portal(req.remote, "shown")

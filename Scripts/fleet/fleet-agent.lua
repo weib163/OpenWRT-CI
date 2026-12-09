@@ -3728,6 +3728,17 @@ function M.portal_due(ip, now)
 	return now - (tonumber(e.ts) or 0) >= M.PORTAL_INTERVAL
 end
 
+-- 这台设备是不是刚弹过（secs 秒内）：系统探测被 302 以后，接着来取页面的是弹出的小窗口，要认得出它
+function M.portal_recent(ip, secs, now)
+	now = now or M.env.now()
+	local mac = M.client_mac_name(ip)
+	if not mac then return false end
+	local e = (M.read_json(M.PORTAL_CLIENTS) or {})[mac]
+	if type(e) ~= "table" or e.opted_out == true then return false end
+	local age = now - (tonumber(e.ts) or 0)
+	return age >= 0 and age < secs
+end
+
 -- 记一次弹窗：kind 是 shown（展示时）、done（点“完成”时）或 optout（点“不再提示”时）
 function M.record_portal(ip, kind, tz, lang)
 	local mac, name = M.client_mac_name(ip)

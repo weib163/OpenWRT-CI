@@ -329,9 +329,39 @@ class PortalActionTests(unittest.TestCase):
         self.assertEqual(self.probe("www.msftconnecttest.com", uri="/cgi-bin/api?a=probe", ua=ncsi)[0], 200)
         self.assertEqual(self.probe("www.msftconnecttest.com", uri="/cgi-bin/api?a=probe", ua=chrome)[0], 302)
         self.assertEqual(self.probe("www.msftconnecttest.com")[0], 200)   # 什么都没有：照旧
-        # 苹果、安卓不受影响
-        self.assertEqual(self.probe("captive.apple.com", uri="/hotspot-detect.html", ua=chrome)[0], 200)
-        self.assertEqual(self.probe("connectivitycheck.gstatic.com", uri="/redirect", ua=chrome)[0], 204)
+
+    def test_mac_and_iphone_popup_window_gets_portal_not_success(self):
+        """1.4.30：Mac / iPhone 连上 WiFi，系统探测（CaptiveNetworkSupport）被 302 → 弹出小窗口，小窗口自己再取一遍同一个地址。
+        第二遍要带去检测页，不能回一页 Success。系统探测接着来问照旧回 Success（小窗口右上角变“完成”）。两分钟后不再带。"""
+        probe = "CaptiveNetworkSupport-491.60.2 wispr"
+        mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)"
+        iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
+        for ua in (mac, iphone):
+            self.h.a.files.pop("/etc/fleet/portal-clients.json", None)
+            self.assertEqual(self.probe(uri="/hotspot-detect.html", ua=probe)[0], 302)            # 系统探测：弹
+            code, _, raw = self.probe(uri="/hotspot-detect.html", ua=ua)                           # 小窗口：检测页
+            self.assertEqual((code, raw["location"]), (302, "http://192.168.10.1/portal.html"))
+            code, _, raw = self.probe(uri="/hotspot-detect.html", ua=probe)                        # 系统探测再问：成功
+            self.assertEqual((code, raw["body"]), (200, "Success\n"))
+            self.assertEqual(self.probe(uri="/hotspot-detect.html", ua=ua)[0], 302)               # 小窗口刷新：还是检测页
+        self.h.a.now += 121
+        self.assertEqual(self.probe(uri="/hotspot-detect.html", ua=mac)[0], 200)                  # 过了两分钟：照旧回成功
+        self.assertEqual(self.probe(uri="/hotspot-detect.html", ua=probe)[0], 200)
+        # 点了“这台设备不再提示”的：小窗口也不带
+        self.h.a.now += 86400
+        self.assertEqual(self.probe(ua=probe)[0], 302)
+        self.assertEqual(self.h.call("portal-optout", body={}, remote="192.168.10.50")[0], 200)
+        self.assertEqual(self.probe(ua=mac)[0], 200)
+
+    def test_android_login_window_gets_portal(self):
+        sysprobe = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.32 Safari/537.36"
+        webview = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UQ1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0 Mobile Safari/537.36"
+        host = "connectivitycheck.gstatic.com"
+        self.assertEqual(self.probe(host, uri="/generate_204", ua=sysprobe)[0], 302)
+        self.assertEqual(self.probe(host, uri="/generate_204", ua=webview)[0], 302)
+        self.assertEqual(self.probe(host, uri="/generate_204", ua=sysprobe)[0], 204)
+        self.h.a.now += 121
+        self.assertEqual(self.probe(host, uri="/generate_204", ua=webview)[0], 204)
 
     def test_probe_rejects_non_probe_and_non_get(self):
         code, res, raw = self.probe("example.com")
