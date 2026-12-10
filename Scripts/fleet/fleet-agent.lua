@@ -21,7 +21,7 @@
 -- 批量升级另外要 usign 和 /etc/fleet/fw-sign.pub。
 
 local M = {}
-M.VERSION = "1.4.30"
+M.VERSION = "1.4.31"
 M.STATE_FILE = "/etc/fleet/state.json"
 M.LAST_FILE = "/etc/fleet/last.json"
 M.ERROR_FILE = "/etc/fleet/last_error"
@@ -2299,11 +2299,194 @@ function M.busy(idle)
 end
 
 -- 每分钟（--health）：开机记录、代理崩溃、流量采样；攒着的崩溃满 10 分钟写一次闪存
+-- ===== 断线记录（1.4.31）=====
+-- 客户说“断线了”，事后要能看出是哪一种：设备自己离开了 WiFi、信号够不着、路由器把它断开，还是海外线路 / 家里宽带不通。
+-- 以前诊断报告只带最后几行日志，系统日志又很快被别的内容冲掉，还原不出来。
+-- 现在每分钟记两样，都放在内存盘（重启清空，不写闪存）：
+--   1. WiFi 进出：从系统日志里挑出 hostapd 的连上、断开，带上断开的原因，留最近 150 条；
+--   2. 线路：服务开通着的时候，经整条线路取一个极小的网页（不到 1KB）；不通再看家里宽带通不通，只记“从几点断到几点”。
+M.EVENTS_FILE = "/tmp/fleet/net-events.json"
+M.WIFI_EVENTS_KEEP = 150
+M.OUTAGES_KEEP = 40
+M.LINE_CHECK_URL = "http://www.gstatic.com/generate_204"
+local MONTHS = { Jan = 1, Feb = 2, Mar = 3, Apr = 4, May = 5, Jun = 6, Jul = 7, Aug = 8, Sep = 9, Oct = 10, Nov = 11, Dec = 12 }
+-- 断开原因。自己走的 / 够不着 / 路由器断的 比“很久没动静”说明问题，后者只在没有别的原因时用
+local WHY_RANK = { self = 3, noack = 3, kick = 3, idle = 1 }
+
+-- 系统日志里 hostapd 的行 → { {t="12-10 02:39:03", mac=, ifn="phy0-ap0", ev="in"|"out", why=} ... }，按日志顺序
+function M.wifi_events_parse(text)
+	local out, last_out, pending = {}, {}, {}
+	for line in tostring(text or ""):gmatch("[^\n]+") do
+		local mon, day, clock, ifn, rest = line:match("^%a+%s+(%a+)%s+(%d+)%s+(%d+:%d+:%d+)%s+%d+%s+%S+%s+hostapd: ([%w%._%-]+): (.*)$")
+		if mon and MONTHS[mon] then
+			local t = string.format("%02d-%02d %s", MONTHS[mon], tonumber(day), clock)
+			local mac = rest:match("^AP%-STA%-CONNECTED (%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)")
+			if mac then
+				mac = mac:lower()
+				out[#out + 1] = { t = t, mac = mac, ifn = ifn, ev = "in" }
+				last_out[mac .. ifn], pending[mac .. ifn] = nil, nil
+			else
+				mac = rest:match("^AP%-STA%-DISCONNECTED (%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)")
+				if mac then
+					mac = mac:lower()
+					local e = { t = t, mac = mac, ifn = ifn, ev = "out", why = pending[mac .. ifn] }
+					out[#out + 1] = e
+					last_out[mac .. ifn], pending[mac .. ifn] = e, nil
+				else
+					local smac, what = rest:match("^STA (%x%x:%x%x:%x%x:%x%x:%x%x:%x%x) IEEE 802%.11: (.*)$")
+					local why = what and ((what:match("^disassociated") and "self")
+						or (what:match("missing ACKs") and "noack")
+						or (what:match("local deauth request") and "kick")
+						or (what:match("due to inactivity") and "idle"))
+					if why then
+						local key = smac:lower() .. ifn
+						local e = last_out[key]
+						if e then
+							if (WHY_RANK[why] or 0) > (WHY_RANK[e.why] or 0) then e.why = why end
+						elseif (WHY_RANK[why] or 0) > (WHY_RANK[pending[key]] or 0) then
+							pending[key] = why
+						end
+					end
+				end
+			end
+		end
+	end
+	return out
+end
+
+-- MAC → DHCP 租约里的名字
+function M.lease_names()
+	local names = {}
+	for line in (M.env.read("/tmp/dhcp.leases") or ""):gmatch("[^\n]+") do
+		local mac, name = line:match("^%d+%s+(%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)%s+%S+%s+(%S+)")
+		if mac and name ~= "*" then names[mac:lower()] = name:gsub("[^%w%-_.]", ""):sub(1, 20) end
+	end
+	return names
+end
+
+-- 每分钟：把日志里新出现的 WiFi 进出并进记录（同一条再出现只更新原因），留最近的
+function M.wifi_events_collect(st)
+	local fresh = M.wifi_events_parse(M.env.exec("logread -e hostapd 2>/dev/null | tail -n 120"))
+	if #fresh == 0 then return false end
+	local list, seen = {}, {}
+	for _, e in ipairs(type(st.wifi) == "table" and st.wifi or {}) do
+		if type(e) == "table" and type(e.t) == "string" and type(e.mac) == "string" then
+			list[#list + 1] = e
+			seen[e.t .. e.mac .. tostring(e.ifn) .. tostring(e.ev)] = e
+		end
+	end
+	local names, changed = nil, false
+	for _, e in ipairs(fresh) do
+		local old = seen[e.t .. e.mac .. e.ifn .. e.ev]
+		if old then
+			if e.why and (WHY_RANK[e.why] or 0) > (WHY_RANK[old.why] or 0) then old.why = e.why; changed = true end
+		else
+			names = names or M.lease_names()
+			e.name = names[e.mac]
+			list[#list + 1] = e
+			seen[e.t .. e.mac .. e.ifn .. e.ev] = e
+			changed = true
+		end
+	end
+	while #list > M.WIFI_EVENTS_KEEP do table.remove(list, 1) end
+	st.wifi = list
+	return changed
+end
+
+-- 每分钟：服务开通着就经整条线路取一个极小的网页。不通 → 再看家里宽带；只在“通 ↔ 不通”变化时记一笔
+function M.line_check(st, now)
+	local state = M.read_json(M.STATE_FILE) or {}
+	if state.status ~= "active" then
+		-- 没开通 / 停了：海外本来就不通，不算断线；有没收尾的记录就收掉
+		local cur = type(st.outages) == "table" and st.outages[#st.outages]
+		if type(cur) == "table" and not cur.to then cur.to = now; return true end
+		return false
+	end
+	local code = trim(M.env.exec("curl -s -o /dev/null -m 5 -w '%{http_code}' -x socks5h://127.0.0.1:" .. M.PROBE_PORT
+		.. " " .. M.LINE_CHECK_URL .. " 2>/dev/null"))
+	local ok = code == "204"
+	st.outages = type(st.outages) == "table" and st.outages or {}
+	local cur = st.outages[#st.outages]
+	if type(cur) ~= "table" or cur.to then cur = nil end
+	if ok then
+		if not cur then return false end
+		cur.to = now
+		return true
+	end
+	-- 不通：家里宽带通不通（国内 DNS 能不能 ping 到）
+	local home = M.env.run("ping -c 1 -W 2 " .. M.LOCAL_DNS[1] .. " >/dev/null 2>&1") == 0
+	if cur then
+		cur.n = (tonumber(cur.n) or 1) + 1
+		if not home then cur.home = false end
+		return true
+	end
+	st.outages[#st.outages + 1] = { from = now, n = 1, home = home }
+	while #st.outages > M.OUTAGES_KEEP do table.remove(st.outages, 1) end
+	return true
+end
+
+function M.net_events(now)
+	local st = M.read_json(M.EVENTS_FILE)
+	if type(st) ~= "table" then st = {} end
+	local a = M.wifi_events_collect(st)
+	local b = M.line_check(st, now)
+	if a or b then M.write_json(M.EVENTS_FILE, st) end
+end
+
+-- 诊断报告里的两节：WiFi 进出、线路中断。bands：{ ["phy0-ap0"] = "5G" ... }（查不到就写接口名）
+local WHY_TEXT = {
+	self = "设备自己离开的（换了别的 WiFi、关了 WiFi、合盖休眠，或者系统自己断开）",
+	noack = "路由器发的包没人回（走远了、信号够不着，或者设备休眠了）",
+	kick = "路由器断开的",
+	idle = "很久没动静，路由器清掉了",
+}
+function M.net_events_text(bands, now)
+	local st = M.read_json(M.EVENTS_FILE)
+	if type(st) ~= "table" then st = {} end
+	bands = bands or {}
+	local wifi = {}
+	local count = { self = 0, noack = 0, kick = 0, idle = 0, unknown = 0 }
+	local list = type(st.wifi) == "table" and st.wifi or {}
+	for i = math.max(1, #list - 59), #list do
+		local e = list[i]
+		if type(e) == "table" then
+			local who = string.format("…%s %s", tostring(e.mac):sub(-5), tostring(e.name or ""))
+			local band = bands[e.ifn] or tostring(e.ifn)
+			if e.ev == "in" then
+				wifi[#wifi + 1] = string.format("%s %s 连上 %s", tostring(e.t), who, band)
+			else
+				local why = WHY_TEXT[e.why] and e.why or "unknown"
+				count[why] = count[why] + 1
+				wifi[#wifi + 1] = string.format("%s %s 断开 %s：%s", tostring(e.t), who, band, WHY_TEXT[e.why] or "日志里没写原因")
+			end
+		end
+	end
+	local head = string.format("时间是路由器自己的时间。断开共 %d 次：设备自己离开 %d，够不着 %d，路由器断开 %d，没动静被清掉 %d，没写原因 %d\n"
+		.. "同一台苹果设备连不同名字的 WiFi 时，地址（…后面那几位）不一样，名字一样。\n",
+		count.self + count.noack + count.kick + count.idle + count.unknown, count.self, count.noack, count.kick, count.idle, count.unknown)
+	local wtxt = head .. (#wifi > 0 and table.concat(wifi, "\n") or "还没有记录（刚开机，或者这段时间没有设备进出）")
+	local lines = {}
+	for _, o in ipairs(type(st.outages) == "table" and st.outages or {}) do
+		if type(o) == "table" and tonumber(o.from) then
+			local to = tonumber(o.to)
+			lines[#lines + 1] = string.format("%s 起海外不通，%s；当时家里宽带%s",
+				os.date("!%m-%d %H:%M UTC", tonumber(o.from)),
+				to and string.format("%s 恢复（约 %d 分钟）", os.date("!%H:%M UTC", to), math.max(1, math.floor((to - o.from) / 60 + 0.5)))
+					or "到现在还没恢复",
+				o.home == false and "也不通（多半是宽带的问题）" or "是通的（问题在海外线路）")
+		end
+	end
+	local ltxt = "服务开通着的时候每分钟经整条线路试一次，只记不通的时段。\n"
+		.. (#lines > 0 and table.concat(lines, "\n") or "这次开机以来没有记到海外不通")
+	return wtxt, ltxt
+end
+
 function M.track_health(now)
 	M.track_boot(now)
 	M.track_proxy(now)
 	M.traffic_sample(now)
 	pcall(M.meter, now)
+	pcall(M.net_events, now)
 	local h = M.health_log(now)
 	if now - h.saved_at >= 600 and #recent(M.read_json(M.CRASH_PENDING), now) > 0 then M.save_health_log(h, now) end
 end
@@ -2957,6 +3140,24 @@ function M.diagnose()
 		M.env.exec("nft list table inet " .. M.PROBE_NFT_TABLE .. " >/dev/null 2>&1 && echo ok"):match("ok") and "在" or "没了",
 		trim(M.env.exec("nft list set inet " .. M.PROBE_NFT_TABLE .. " hosts 2>/dev/null | grep -o '[0-9]*\\.[0-9]*\\.[0-9]*\\.[0-9]*' | wc -l")))
 		.. table.concat(ptxt, "\n"))
+	do -- 断线记录（1.4.31）：谁什么时候连上、断开、为什么断；海外线路什么时候不通过
+		local bands = {}
+		if wok and type(w) == "table" then
+			for _, r in pairs(w) do
+				local band = type(r) == "table" and type(r.config) == "table" and r.config.band
+				local label = ({ ["2g"] = "2.4G", ["5g"] = "5G", ["6g"] = "6G" })[band]
+				for _, i in ipairs(type(r) == "table" and type(r.interfaces) == "table" and r.interfaces or {}) do
+					if label and type(i) == "table" and type(i.ifname) == "string" then
+						local ssid = type(i.config) == "table" and type(i.config.ssid) == "string" and i.config.ssid or nil
+						bands[i.ifname] = ssid and (label .. "（" .. ssid .. "）") or label
+					end
+				end
+			end
+		end
+		local wtxt, ltxt = M.net_events_text(bands)
+		add("最近谁连上、谁断开", wtxt)
+		add("海外线路中断记录", ltxt)
+	end
 	do -- WiFi：每个无线是哪个频段、硬件能用的频率、配置的信道、开没开，上面挂的 WiFi 名字（不显示密码）
 		local c = M.env.cursor()
 		local wtxt = {}

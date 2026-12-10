@@ -126,6 +126,142 @@ class TrafficTests(Base):
         self.assertEqual((q["up"], q["mem"], q["rb"], q["sc"]), ("86400", "210", "0", "0"))
 
 
+class NetEventsTests(Base):
+    """1.4.31 断线记录：客户说断线，诊断报告要能看出是设备自己离开 WiFi、信号够不着、路由器断开，还是海外线路 / 宽带不通。"""
+
+    # 2026-12-10 一台 Mac 的真实经过（系统日志原样的格式）：5G 上自己断开两次 → 改连 2.4G（地址不一样）→ 12 秒后又走 → 回 5G
+    LOG = """Thu Dec 10 01:44:42 2026 daemon.notice hostapd: phy0-ap0: AP-STA-CONNECTED 2a:5b:d5:55:82:8e auth_alg=open
+Thu Dec 10 01:45:05 2026 daemon.info hostapd: phy0-ap0: STA 2a:5b:d5:55:82:8e IEEE 802.11: disconnected due to excessive missing ACKs
+Thu Dec 10 01:45:05 2026 daemon.notice hostapd: phy0-ap0: AP-STA-DISCONNECTED 2a:5b:d5:55:82:8e
+Thu Dec 10 01:45:35 2026 daemon.info hostapd: phy0-ap0: STA 2a:5b:d5:55:82:8e IEEE 802.11: deauthenticated due to inactivity (timer DEAUTH/REMOVE)
+Thu Dec 10 02:39:03 2026 daemon.notice hostapd: phy0-ap0: AP-STA-DISCONNECTED 2a:d8:21:01:c9:fd
+Thu Dec 10 02:39:03 2026 daemon.info hostapd: phy0-ap0: STA 2a:d8:21:01:c9:fd IEEE 802.11: disassociated
+Thu Dec 10 02:39:04 2026 daemon.info hostapd: phy0-ap0: STA 2a:d8:21:01:c9:fd IEEE 802.11: deauthenticated due to inactivity (timer DEAUTH/REMOVE)
+Thu Dec 10 02:39:06 2026 daemon.info hostapd: phy0-ap0: STA 2a:d8:21:01:c9:fd IEEE 802.11: authenticated
+Thu Dec 10 02:39:06 2026 daemon.notice hostapd: phy0-ap0: AP-STA-CONNECTED 2a:d8:21:01:c9:fd auth_alg=open
+Thu Dec 10 02:39:08 2026 daemon.notice hostapd: phy0-ap0: AP-STA-DISCONNECTED 2a:d8:21:01:c9:fd
+Thu Dec 10 02:39:08 2026 daemon.info hostapd: phy0-ap0: STA 2a:d8:21:01:c9:fd IEEE 802.11: disassociated
+Thu Dec 10 02:39:14 2026 daemon.notice hostapd: phy1-ap0: AP-STA-CONNECTED 36:f6:30:58:3e:d6 auth_alg=open
+Thu Dec 10 02:39:26 2026 daemon.notice hostapd: phy1-ap0: AP-STA-DISCONNECTED 36:f6:30:58:3e:d6
+Thu Dec 10 02:39:27 2026 daemon.info hostapd: phy1-ap0: STA 36:f6:30:58:3e:d6 IEEE 802.11: disassociated
+Thu Dec 10 02:39:27 2026 daemon.err sing-box[5181]: connection: open connection to 117.185.24.225:80: i/o timeout
+Thu Dec 10 02:40:30 2026 daemon.notice hostapd: phy0-ap0: AP-STA-CONNECTED 2a:d8:21:01:c9:fd auth_alg=open
+Sat Dec 12 09:00:00 2026 daemon.notice hostapd: phy1-ap0: AP-STA-DISCONNECTED aa:bb:cc:dd:ee:01
+Sat Dec 12 09:00:00 2026 daemon.info hostapd: phy1-ap0: STA aa:bb:cc:dd:ee:01 IEEE 802.11: deauthenticated due to local deauth request
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.log = self.LOG
+        self.h.exec_map["logread -e hostapd"] = lambda c: self.log
+        self.h.files["/tmp/dhcp.leases"] = ("1 2a:d8:21:01:c9:fd 192.168.10.164 Mac *\n1 36:f6:30:58:3e:d6 192.168.10.124 Mac *\n"
+                                            "1 2a:5b:d5:55:82:8e 192.168.10.189 iPhone *\n")
+        self.code = "204"
+        self.home = 0
+        old = list(self.h.exec_map.items())
+        self.h.exec_map.clear()
+        self.h.exec_map.update([("http://www.gstatic.com/generate_204", lambda c: self.code)] + old)
+        self.h.run_map["ping -c 1 -W 2 223.5.5.5"] = lambda c: self.home
+        self.h.files["/etc/fleet/state.json"] = json.dumps({"status": "active", "chain": "ok"})
+
+    def events(self):
+        return self.json_file("/tmp/fleet/net-events.json")
+
+    def test_wifi_joins_and_leaves_with_reasons(self):
+        ev = self.h.to_py(self.h.M.wifi_events_parse(self.LOG))
+        got = [(e["t"], e["mac"][-5:], e["ifn"], e["ev"], e.get("why")) for e in ev]
+        self.assertEqual(got, [
+            ("12-10 01:44:42", "82:8e", "phy0-ap0", "in", None),
+            ("12-10 01:45:05", "82:8e", "phy0-ap0", "out", "noack"),     # 原因在断开那一行前面；后面的“没动静”不盖过它
+            ("12-10 02:39:03", "c9:fd", "phy0-ap0", "out", "self"),
+            ("12-10 02:39:06", "c9:fd", "phy0-ap0", "in", None),
+            ("12-10 02:39:08", "c9:fd", "phy0-ap0", "out", "self"),
+            ("12-10 02:39:14", "3e:d6", "phy1-ap0", "in", None),
+            ("12-10 02:39:26", "3e:d6", "phy1-ap0", "out", "self"),
+            ("12-10 02:40:30", "c9:fd", "phy0-ap0", "in", None),
+            ("12-12 09:00:00", "ee:01", "phy1-ap0", "out", "kick"),
+        ])
+
+    def test_collected_every_minute_without_duplicates(self):
+        """日志很快被冲掉：每分钟并进记录。同一条再读到不重复记；断开原因晚一步才出来的补上；最多留 150 条。"""
+        self.log = "".join(self.LOG.splitlines(True)[:13])      # 2.4G 那次断开的原因还没写出来
+        self.health()
+        ev = self.events()["wifi"]
+        self.assertEqual((len(ev), ev[-1]["ev"], ev[-1].get("why"), ev[-1]["name"]), (7, "out", None, "Mac"))
+        self.log = self.LOG
+        self.h.now += 60
+        self.health()
+        ev = self.events()["wifi"]
+        self.assertEqual((len(ev), ev[6].get("why"), ev[-1].get("why")), (9, "self", "kick"))
+        self.h.now += 60
+        self.health()
+        self.assertEqual(len(self.events()["wifi"]), 9)
+        self.log = "".join("Sun Dec 13 10:%02d:%02d 2026 daemon.notice hostapd: phy0-ap0: AP-STA-CONNECTED aa:bb:cc:dd:ee:%02x auth_alg=open\n"
+                           % (i // 60, i % 60, i % 250) for i in range(200))
+        self.h.now += 60
+        self.health()
+        self.assertEqual(len(self.events()["wifi"]), 150)
+
+    def test_line_outage_recorded_as_a_span(self):
+        """海外不通只记“从几点到几点”；家里宽带当时通不通也记上（分清是线路还是宽带）。"""
+        t0 = self.h.now
+        self.health()
+        self.assertFalse(self.events().get("outages"))
+        self.code = "000"
+        for _ in range(3):
+            self.h.now += 60
+            self.health()
+        o = self.events()["outages"]
+        self.assertEqual((len(o), o[0]["from"], o[0]["n"], o[0]["home"], o[0].get("to")), (1, t0 + 60, 3, True, None))
+        self.code = "204"
+        self.h.now += 60
+        self.health()
+        o = self.events()["outages"]
+        self.assertEqual((len(o), o[0]["to"]), (1, t0 + 240))
+        # 宽带也断了
+        self.code, self.home = "000", 1
+        self.h.now += 600
+        self.health()
+        self.assertEqual(self.events()["outages"][1]["home"], False)
+        # 服务停了：海外本来就不通，不算断线，没收尾的那条收掉
+        self.h.files["/etc/fleet/state.json"] = json.dumps({"status": "expired"})
+        self.h.now += 60
+        self.health()
+        o = self.events()["outages"]
+        self.assertEqual((len(o), o[1]["to"]), (2, self.h.now))
+        self.h.now += 60
+        self.health()
+        self.assertEqual(len(self.events()["outages"]), 2)
+
+    def test_diagnosis_says_who_left_and_why_in_plain_words(self):
+        self.health()
+        self.code = "000"
+        self.h.now += 60
+        self.health()
+        self.code = "204"
+        self.h.now += 120
+        self.health()
+        self.h.exec_map["ubus call network.wireless status"] = json.dumps({
+            "radio0": {"up": True, "config": {"band": "5g"}, "interfaces": [{"ifname": "phy0-ap0", "config": {"ssid": "Orbyn-21F774"}}]},
+            "radio1": {"up": True, "config": {"band": "2g"}, "interfaces": [{"ifname": "phy1-ap0", "config": {"ssid": "Orbyn-2.4G"}}]}})
+        text = self.h.M.diagnose()
+        self.assertIn("== 最近谁连上、谁断开 ==", text)
+        self.assertIn("断开共 5 次：设备自己离开 3，够不着 1，路由器断开 1", text)
+        self.assertIn("12-10 02:39:03 …c9:fd Mac 断开 5G（Orbyn-21F774）：设备自己离开的", text)
+        self.assertIn("12-10 02:39:14 …3e:d6 Mac 连上 2.4G（Orbyn-2.4G）", text)
+        self.assertIn("12-10 01:45:05 …82:8e iPhone 断开 5G（Orbyn-21F774）：路由器发的包没人回", text)
+        self.assertIn("== 海外线路中断记录 ==", text)
+        self.assertIn("恢复（约 2 分钟）；当时家里宽带是通的（问题在海外线路）", text)
+        self.assertNotIn("2a:d8:21:01", text)   # 报告里不带完整的设备地址
+
+    def test_fresh_router_has_empty_sections_not_errors(self):
+        self.log = ""
+        self.health()
+        text = self.h.M.diagnose()
+        self.assertIn("还没有记录", text)
+        self.assertIn("这次开机以来没有记到海外不通", text)
+
+
 class VpnMeterTests(Base):
     """1.4.26：路由器自己数经 VPN 的流量（和节点服务器之间来回的字节），报给服务器算“已用流量”。"""
 
