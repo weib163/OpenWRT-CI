@@ -67,6 +67,10 @@ cat > "$UNDO" <<UNDOEOF
 defaults delete com.google.Chrome DefaultGeolocationSetting 2>/dev/null
 defaults delete com.google.Chrome WebRtcIPHandling 2>/dev/null
 defaults delete com.google.Chrome DnsOverHttpsMode 2>/dev/null
+defaults delete com.google.Chrome ApplicationLocaleValue 2>/dev/null
+for PREF in "$HOME/Library/Application Support/Google/Chrome/Default/Preferences" "$HOME/Library/Application Support/Google/Chrome"/Profile*/Preferences; do
+  [ -f "\$PREF.bak-device-setup" ] && mv -f "\$PREF.bak-device-setup" "\$PREF"
+done
 sudo defaults write /Library/Preferences/com.apple.timezone.auto Active -bool true 2>/dev/null
 mv -f "$BACKUP" "$BACKUP.used" 2>/dev/null
 mv -f "\$0" "\$0.used" 2>/dev/null
@@ -116,7 +120,38 @@ defaults write com.google.Chrome DefaultGeolocationSetting -int 2
 defaults write com.google.Chrome WebRtcIPHandling -string "disable_non_proxied_udp"
 defaults write com.google.Chrome DnsOverHttpsMode -string "off"
 echo "[好] Chrome 策略已写（设置页会显示「由组织管理」，属正常；重启 Chrome 后生效）"
-echo "      重启 Chrome 后打开 chrome://policy 看这三条是否列出；Chrome 的网页语言要在 chrome://settings/languages 把 English (United States) 拖到第一"
+echo "      重启 Chrome 后打开 chrome://policy 看这三条是否列出；网页语言下面自动设置，不用手动拖"
+
+# ===== Chrome 网页语言（Accept-Language）=====
+# 只改系统语言顺序不够，Chrome 自己的网页语言要单独设。
+# Chrome 关闭时改 Preferences 的 intl.accept_languages 并回读验证；运行中改会被覆盖。
+CHROME_BASE="$HOME/Library/Application Support/Google/Chrome"
+if pgrep -x "Google Chrome" >/dev/null 2>&1; then
+  echo "[要手动] Chrome 正在运行，网页语言没自动设：请完全退出 Chrome 后重跑脚本，或手动在 chrome://settings/languages 把 English 置顶"
+else
+  CHROME_DONE=0; CHROME_OK=0
+  for PREF in "$CHROME_BASE/Default/Preferences" "$CHROME_BASE"/Profile*/Preferences; do
+    [ -f "$PREF" ] || continue
+    # 只保留第一次的备份，撤销时恢复最早的原值
+    [ -f "$PREF.bak-device-setup" ] || cp "$PREF" "$PREF.bak-device-setup"
+    if /usr/bin/python3 - "$PREF" <<'PYEOF'
+import json,sys
+p=sys.argv[1]
+d=json.load(open(p))
+d.setdefault('intl',{})['accept_languages']='en-US,en,zh-CN,zh'
+json.dump(d,open(p,'w'))
+# 回读验证
+d2=json.load(open(p))
+sys.exit(0 if d2.get('intl',{}).get('accept_languages')=='en-US,en,zh-CN,zh' else 1)
+PYEOF
+    then CHROME_OK=$((CHROME_OK+1)); else echo "[失败] Chrome 网页语言没写成：$PREF"; fi
+    CHROME_DONE=$((CHROME_DONE+1))
+  done
+  if [ "$CHROME_DONE" = "0" ]; then echo "[跳过] 没找到 Chrome 配置文件"
+  elif [ "$CHROME_OK" = "$CHROME_DONE" ]; then echo "[好] Chrome 网页语言已设为 English 第一（回读验证通过，原 Preferences 已备份 .bak-device-setup）"
+  else echo "[失败] Chrome 网页语言只写成 $CHROME_OK/$CHROME_DONE 个配置文件"; fi
+fi
+defaults write com.google.Chrome ApplicationLocaleValue -string "en-US" 2>/dev/null
 
 # ===== 桌面应用配置里的写死时区 =====
 CFG_FOUND=0

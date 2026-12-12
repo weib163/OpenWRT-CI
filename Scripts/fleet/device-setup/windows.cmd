@@ -140,7 +140,7 @@ $undoLines = @(
   '@echo off',
   'rem Undo device setup: restore timezone, language, region; remove browser policies.',
   'set "DEVICE_SETUP_BACKUP=__BACKUP_PATH__"',
-  'powershell -NoProfile -ExecutionPolicy Bypass -Command "$b=Get-Content -Raw $env:DEVICE_SETUP_BACKUP | ConvertFrom-Json; Set-WinUserLanguageList -LanguageList $b.langs -Force; Set-Culture $b.culture; Set-WinHomeLocation -GeoId $b.geoId; Remove-Item ''HKCU:\Software\Policies\Google\Chrome'' -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item ''HKCU:\Software\Policies\Microsoft\Edge'' -Recurse -Force -ErrorAction SilentlyContinue; Start-Process powershell -Verb RunAs -ArgumentList ''-NoProfile'',''-EncodedCommand'',''__UNDO_ADMIN_ENC__''"',
+  'powershell -NoProfile -ExecutionPolicy Bypass -Command "$b=Get-Content -Raw $env:DEVICE_SETUP_BACKUP | ConvertFrom-Json; Set-WinUserLanguageList -LanguageList $b.langs -Force; Set-Culture $b.culture; Set-WinHomeLocation -GeoId $b.geoId; Remove-Item ''HKCU:\Software\Policies\Google\Chrome'' -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item ''HKCU:\Software\Policies\Microsoft\Edge'' -Recurse -Force -ErrorAction SilentlyContinue; foreach ($base in @((Join-Path $env:LOCALAPPDATA ''Google\Chrome\User Data''),(Join-Path $env:LOCALAPPDATA ''Microsoft\Edge\User Data''))) { Get-ChildItem (Join-Path $base ''*\Preferences.bak-device-setup'') -ErrorAction SilentlyContinue | ForEach-Object { Move-Item $_.FullName ($_.FullName -replace ''\.bak-device-setup$'','''') -Force } }; Start-Process powershell -Verb RunAs -ArgumentList ''-NoProfile'',''-EncodedCommand'',''__UNDO_ADMIN_ENC__''"',
   'echo Restored language and region, browser policies removed. Timezone and device region restore in the admin window.',
   'pause'
 )
@@ -182,6 +182,38 @@ if (Want "locale") {
       Write-Host "[好] 浏览器已关掉，重新打开后再去检测页点「重新检测」"
     } else { Write-Host "[提醒] 没关浏览器：请自己在右下角托盘里右键浏览器图标选「退出」，再重新打开" }
   }
+}
+
+# ===== Chrome/Edge 网页语言（Accept-Language）=====
+# 显示语言策略（ApplicationLocaleValue）不管网页语言，Accept-Language 要单独设：
+# 浏览器关闭时改 Preferences 的 intl.accept_languages 并回读验证；运行中改会被覆盖。
+foreach ($browser in @(@{Name="Chrome"; Proc="chrome"; Base=(Join-Path $env:LOCALAPPDATA "Google\Chrome\User Data")},
+                       @{Name="Edge";   Proc="msedge"; Base=(Join-Path $env:LOCALAPPDATA "Microsoft\Edge\User Data")})) {
+  if (Get-Process -Name $browser.Proc -ErrorAction SilentlyContinue) {
+    Write-Host "[要手动] $($browser.Name) 还在运行，网页语言没自动设：请完全退出 $($browser.Name) 后重跑脚本，或手动在设置里把 English 置顶"
+    continue
+  }
+  $prefs = @()
+  $def = Join-Path $browser.Base "Default\Preferences"
+  if (Test-Path $def) { $prefs += $def }
+  $prefs += @(Get-ChildItem (Join-Path $browser.Base "Profile*\Preferences") -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+  if ($prefs.Count -eq 0) { Write-Host "[跳过] 没找到 $($browser.Name) 配置文件"; continue }
+  $okCount = 0
+  foreach ($pref in $prefs) {
+    try {
+      if (-not (Test-Path "$pref.bak-device-setup")) { Copy-Item $pref "$pref.bak-device-setup" -Force }
+      $json = Get-Content -Raw $pref | ConvertFrom-Json
+      if (-not $json.PSObject.Properties.Name.Contains("intl")) { $json | Add-Member -NotePropertyName intl -NotePropertyValue (New-Object PSObject) }
+      if ($json.intl.PSObject.Properties.Name.Contains("accept_languages")) { $json.intl.accept_languages = "en-US,en,zh-CN,zh" }
+      else { $json.intl | Add-Member -NotePropertyName accept_languages -NotePropertyValue "en-US,en,zh-CN,zh" }
+      $json | ConvertTo-Json -Depth 100 -Compress | Set-Content -Encoding UTF8 $pref
+      $check = Get-Content -Raw $pref | ConvertFrom-Json
+      if ($check.intl.accept_languages -eq "en-US,en,zh-CN,zh") { $okCount++ }
+      else { Write-Host "[失败] $($browser.Name) 网页语言回读不一致：$pref" }
+    } catch { Write-Host "[失败] $($browser.Name) 网页语言没写成（$pref）：$_" }
+  }
+  if ($okCount -eq $prefs.Count) { Write-Host "[好] $($browser.Name) 网页语言已设为 English 第一（回读验证通过，原 Preferences 已备份 .bak-device-setup）" }
+  else { Write-Host "[失败] $($browser.Name) 网页语言只写成 $okCount/$($prefs.Count) 个配置文件" }
 }
 
 # ===== 桌面应用配置里的写死时区 =====
